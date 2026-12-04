@@ -202,10 +202,8 @@ function SettingsMenu({ state, theme, flipTheme, onReset }: {
   const sandbox = state.stripe_mode === "sandbox";
   return (
     <div className="settings" ref={box}>
-      <button ref={btn} className="ghost settings-btn" aria-haspopup="true" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="10" cy="10" r="2.8" fill="none" stroke="currentColor" strokeWidth="1.7" /><path d="M10 2.2v2.1M10 15.7v2.1M2.2 10h2.1M15.7 10h2.1M4.5 4.5L6 6M14 14l1.5 1.5M4.5 15.5L6 14M14 6l1.5-1.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
-        Settings
-        <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true" className={`caret${open ? " up" : ""}`}><path d="M2 4.2l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      <button ref={btn} className="ghost icon settings-btn" aria-label="Settings" title="Settings" aria-haspopup="true" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="2.8" fill="none" stroke="currentColor" strokeWidth="1.7" /><path d="M10 2.2v2.1M10 15.7v2.1M2.2 10h2.1M15.7 10h2.1M4.5 4.5L6 6M14 14l1.5 1.5M4.5 15.5L6 14M14 6l1.5-1.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
       </button>
       {open && (
         <div className="menu" role="group" aria-label="Settings">

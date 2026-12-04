@@ -160,3 +160,58 @@ button.ghost { background: var(--glass); -webkit-backdrop-filter: blur(10px); ba
 }
 
 .page { max-width: 1240px; }
+
+
+/* ================================================================ accent, glass backdrop, spacing */
+
+/* Accent: Apple-style indigo. (Chart colours are separate and unchanged.) */
+:root {
+  --accent: #5856d6; --accent-hover: #4a48c4; --accent-active: #3d3bab;
+  --accent-soft: #e8e7fb; --on-accent: #ffffff;
+}
+:root[data-theme="dark"] {
+  --accent: #8583ff; --accent-hover: #9d9bff; --accent-active: #b3b2ff;
+  --accent-soft: #26255a; --on-accent: #0d0c2e;
+}
+
+/* Backdrop for the glass: a soft wash plus two large blurred shapes. The shapes sit behind the
+   panels so the frosted blur has something to blur; they never carry text. */
+.bg-layer {
+  background:
+    radial-gradient(55% 45% at 8% -6%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 70%),
+    radial-gradient(45% 40% at 98% 4%, color-mix(in srgb, var(--c1) 18%, transparent), transparent 70%);
+  overflow: hidden;
+}
+.bg-layer::before, .bg-layer::after { content: ""; position: absolute; border-radius: 50%; filter: blur(70px); }
+.bg-layer::before { width: 520px; height: 520px; left: -140px; top: 24%; background: color-mix(in srgb, var(--accent) 34%, transparent); }
+.bg-layer::after { width: 460px; height: 460px; right: -120px; top: 52%; background: color-mix(in srgb, #d946ef 24%, transparent); }
+:root[data-theme="dark"] .bg-layer::before { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+:root[data-theme="dark"] .bg-layer::after { background: color-mix(in srgb, #c026d3 26%, transparent); }
+
+/* stronger frost on every panel so the blur reads */
+section, .chart-card, .kpi, .flow li {
+  -webkit-backdrop-filter: blur(22px) saturate(170%); backdrop-filter: blur(22px) saturate(170%);
+}
+
+/* Layout: wider page, consistent spacing (8px grid) */
+.page { max-width: 1320px; padding: 0 32px 96px; }
+.navbar { margin: 20px 0 32px; padding: 10px 10px 10px 20px; gap: 20px; border-radius: 26px; }
+.tab { padding: 9px 13px; }
+.settings-btn.icon { width: 42px; height: 42px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius-ctl); }
+section { padding: 32px; margin-bottom: 28px; }
+.chart-card { padding: 26px 28px 24px; }
+.chart-grid { gap: 28px; margin-bottom: 28px; }
+.kpis { gap: 16px; }
+.kpi { padding: 18px 20px; }
+.card { padding: 20px 22px; }
+.hero { padding: 44px 0 36px; }
+h2 { margin-bottom: 8px; }
+.hint, .muted { margin: 10px 0; }
+.row { margin: 18px 0; }
+@media (max-width: 760px) {
+  .page { padding: 0 16px 96px; }
+  .navbar { margin: 12px 0 20px; padding: 8px 8px 8px 16px; }
+  section { padding: 22px 18px; }
+  .chart-card { padding: 20px 18px; }
+  .hero { padding: 28px 0 24px; }
+}
