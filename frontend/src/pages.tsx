@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, money } from "./api";
+import { api, ensureLocked, money } from "./api";
 import { BarList, ChartCard, Columns, DECISIONS, Donut, Kpi, Legend, Lines, Point, Scatter, StackedBars, nf } from "./charts";
 
 const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : "0%");
@@ -15,7 +15,7 @@ function useAnalytics(state: any) {
 }
 
 /** The one thing to do next, worked out from where the demo is. */
-function NextStep({ state, a, go }: { state: any; a: any; go: (p: string) => void }) {
+function NextStep({ state, a, go, onSample }: { state: any; a: any; go: (p: string) => void; onSample?: () => void }) {
   const requests = a?.requests ?? 0;
   const settled = (a?.settlements ?? []).length > 0;
   const subscribed = state.buyer?.status === "active";
@@ -32,23 +32,43 @@ function NextStep({ state, a, go }: { state: any; a: any; go: (p: string) => voi
         <div className="next-title">Next: {step.title}</div>
         <div className="muted">{step.text}</div>
       </div>
-      {step.cta && <button onClick={() => go(step.page!)}>{step.cta}</button>}
+      <div className="row tight">
+        {onSample && !requests && <button className="ghost" onClick={onSample}>Load sample data</button>}
+        {step.cta && <button onClick={() => go(step.page!)}>{step.cta}</button>}
+      </div>
     </section>
   );
 }
 
 // ---------------------------------------------------------------- overview
 
-export function Overview({ state, go }: { state: any; go: (p: string) => void }) {
-  const a = useAnalytics(state);
-  if (!a) return <section><p className="muted">Loading the numbers…</p></section>;
+export function Overview({ state, go, run }: { state: any; go: (p: string) => void; run: (label: string, fn: () => Promise<void>) => Promise<void> }) {
+  const data = useAnalytics(state);
+  if (!data) return <section><p className="muted">Loading the numbers…</p></section>;
   const hero = (
     <header className="hero">
       <h2>Every request, billed at the speed it delivered.</h2>
       <p>AI reads the contract. Three clocks time every request. Fixed rules pick the lane, and Stripe bills it.</p>
     </header>
   );
-  if (!a.has_data) return <>{hero}<NextStep state={state} a={a} go={go} /></>;
+
+  // The charts are always on the page. Before any traffic they show empty, so the layout is visible after a reset.
+  const ruleLanes = (state.terms?.rules?.lanes ?? [{ name: "fast", price_per_1k: 0 }, { name: "standard", price_per_1k: 0 }, { name: "slow", price_per_1k: 0 }]);
+  const a: any = {
+    has_data: false, requests: 0, purchased_lane: state.terms?.rules?.purchased_lane ?? "fast",
+    by_decision: { on_time: 0, provider_slow: 0, buyer_network: 0, disputed: 0, excluded: 0 },
+    by_billed_lane: Object.fromEntries(ruleLanes.map((l: any) => [l.name, 0])),
+    lanes: ruleLanes, billed_minor: 0, purchased_minor: 0, adjustment_minor: 0, held_back: 0, flag_totals: {},
+    ratio_standard: 3, points: [], network_ms: [], batches: [], settlements: [], corrections: [],
+    ...data,
+  };
+  const empty = !data.has_data;
+  const loadSample = () => run("Loading sample data", async () => {
+    await ensureLocked(!!state.terms);
+    await api("/api/traffic", { n: 120 });
+    await api("/api/traffic", { n: 60, buyer_delay_ms: 3500 });
+    await api("/api/traffic", { n: 60, provider_delay_ms: 3500 });
+  });
 
   const n: number = a.requests;
   const d = a.by_decision;
@@ -90,14 +110,14 @@ export function Overview({ state, go }: { state: any; go: (p: string) => void })
   return (
     <>
       {hero}
-      <NextStep state={state} a={a} go={go} />
+      <NextStep state={state} a={a} go={go} onSample={loadSample} />
       <section className="savings">
         <div>
           <div className="savings-label">Saved by billing at the speed delivered</div>
           <div className="savings-value">{money(a.adjustment_minor)}</div>
         </div>
         <p>
-          {a.adjustment_minor > 0
+          {empty ? <>Send some traffic, or load sample data, to see how much the buyer saves.</> : a.adjustment_minor > 0
             ? <>That is {pct(a.adjustment_minor, a.purchased_minor)} less than the {money(a.purchased_minor)} the buyer would have paid with no speed check. Billed: <b>{money(a.billed_minor)}</b> for {nf(n)} requests.</>
             : <>Every request arrived inside its lane, so nothing needed repricing. Billed: <b>{money(a.billed_minor)}</b> for {nf(n)} requests.</>}
         </p>
@@ -114,18 +134,18 @@ export function Overview({ state, go }: { state: any; go: (p: string) => void })
       <div className="chart-grid">
         <ChartCard
           title="Were requests on time?"
-          takeaway={`${pct(d.on_time, n)} were on time. ${nf(d.provider_slow)} were slow because of the provider, ${nf(d.buyer_network)} because of the buyer's own network.`}
+          takeaway={empty ? "No requests yet. Send traffic or load sample data." : `${pct(d.on_time, n)} were on time. ${nf(d.provider_slow)} were slow because of the provider, ${nf(d.buyer_network)} because of the buyer's own network.`}
           table={{ head: ["Outcome", "Requests", "Share", "Meaning"], rows: decided.map((x) => [x.label, x.value, pct(x.value, n), x.hint]) }}
         >
           <Donut
-            centerValue={pct(d.on_time, n)} centerLabel="on time"
+            centerValue={empty ? "–" : pct(d.on_time, n)} centerLabel={empty ? "no data yet" : "on time"}
             slices={[...decided].sort((p, q) => q.value - p.value).map((x) => ({ label: x.label, value: x.value, color: x.color, tip: x.hint }))}
           />
         </ChartCard>
 
         <ChartCard
           title="What the buyer pays"
-          takeaway={a.adjustment_minor > 0
+          takeaway={empty ? "Fills in once requests are billed." : a.adjustment_minor > 0
             ? `Billed ${money(a.billed_minor)} instead of ${money(a.purchased_minor)}: ${money(a.adjustment_minor)} less, because slow requests were billed in a cheaper lane.`
             : `Billed ${money(a.billed_minor)}. Nothing needed repricing.`}
           table={{ head: ["", "Amount"], rows: [["If every request were billed in the purchased lane", money(a.purchased_minor)], ["Billed after verification", money(a.billed_minor)], ["Returned through repricing", money(a.adjustment_minor)]] }}
@@ -138,18 +158,18 @@ export function Overview({ state, go }: { state: any; go: (p: string) => void })
 
         <ChartCard
           title="Which lane was each request billed in?"
-          takeaway={`${pct(topLane.count, n)} were billed in the ${topLane.name} lane.`}
+          takeaway={empty ? "Shows where requests land once they are timed." : `${pct(topLane.count, n)} were billed in the ${topLane.name} lane.`}
           table={{ head: ["Lane", "Requests", "Price / 1k"], rows: laneRows.map((l: any) => [l.name, l.count, money(l.price * 100)]) }}
         >
           <Donut
-            centerValue={pct(topLane.count, n)} centerLabel={`in ${topLane.name}`}
+            centerValue={empty ? "–" : pct(topLane.count, n)} centerLabel={empty ? "no data yet" : `in ${topLane.name}`}
             slices={laneRows.map((l: any) => ({ label: `${l.name} (${money(l.price * 100)} per 1k)`, value: l.count, color: l.color, tip: `Billed in the ${l.name} lane` }))}
           />
         </ChartCard>
 
         <ChartCard
           title="Each batch you sent"
-          takeaway="One row per batch. The colours show how its requests turned out."
+          takeaway={empty ? "One row per batch you send will appear here." : "One row per batch. The colours show how its requests turned out."}
           table={{ head: ["Batch", "Requests", ...DECISIONS.map((x) => x.label), "Held back"], rows: batches.map((b, i) => [`Batch ${a.batches.length - batches.length + i + 1}`, b.n, ...DECISIONS.map((x) => b.counts[x.key] ?? 0), b.held_back]) }}
           legend={<Legend items={DECISIONS.map((x) => ({ label: x.label, color: x.color, value: nf(d[x.key] ?? 0) }))} />}
         >

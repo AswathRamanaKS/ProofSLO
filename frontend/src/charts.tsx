@@ -124,7 +124,7 @@ export type BarRow = { label: string; value: number; color: string; display?: st
 
 /** Ranked bars on one baseline: label, bar, value at the tip. Best for comparing parts exactly. */
 export function BarList({ rows, max }: { rows: BarRow[]; max?: number }) {
-  const top = max ?? Math.max(1, ...rows.map((r) => r.value));
+  const top = max && max > 0 ? max : Math.max(1, ...rows.map((r) => r.value));
   const { wrap, show, hide, view } = useTip();
   return (
     <div className="barlist" ref={wrap} onMouseLeave={hide}>

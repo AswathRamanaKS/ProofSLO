@@ -1,6 +1,6 @@
 // The three working pages: Setup, Traffic, Billing. Each is built so the main job takes one or two clicks.
 import { useEffect, useRef, useState } from "react";
-import { api, money, symbol } from "./api";
+import { api, ensureLocked, money, symbol } from "./api";
 import { BaselineChart } from "./pages";
 
 type Lane = { name: string; max_ttft_ms: number | null; price_per_1k: number; quote: string };
@@ -148,12 +148,14 @@ function SubscribePanel({ state, run, refresh }: { state: any; run: Run; refresh
         <div className="row">
           <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="buyer email" aria-label="Buyer email" />
           <button
-            disabled={!state.terms}
-            onClick={() => run("Opening Checkout", async () => { const r = await api("/api/checkout", { email }); window.location.href = r.url; })}
+            onClick={() => run("Opening Checkout", async () => {
+              await ensureLocked(!!state.terms);   // a fresh reset has no terms yet: lock them first
+              const r = await api("/api/checkout", { email });
+              window.location.href = r.url;
+            })}
           >
             Subscribe with Stripe
           </button>
-          {!state.terms && <span className="muted-inline">Lock the contract first.</span>}
           {returned === "success" && <span className="status warn">Waiting for Stripe to confirm…</span>}
         </div>
       )}

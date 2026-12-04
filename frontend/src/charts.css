@@ -3,16 +3,16 @@
    "other". The lighter hues sit under 3:1 on white, so every chart also names its series in a
    legend and offers a table view. */
 
-/* Muted, harmonised palette: slate-blue, clay, blue-teal, sand, grey. Checked with the palette
+/* Cool blue with a warm orange highlight, plus teal, gold and grey. Checked with the palette
    validator: passes the normal-vision and colour-blind separation tests in both themes. */
 :root {
-  --c1: #4a78b0; --c2: #d08a5c; --c3: #3f8fa0; --c4: #d2b45c; --c-other: #98a2ab;
-  --seq1: #3f6ea6; --seq2: #7aa0cf; --seq3: #b0c8e6;
+  --c1: #2f78d8; --c2: #ef8a45; --c3: #35a7b8; --c4: #e5b93f; --c-other: #9aa4af;
+  --seq1: #2f78d8; --seq2: #6aa2e8; --seq3: #a5c6f0;
   --grid: #e7e9e6; --axis-line: #c4c9c5;
 }
 :root[data-theme="dark"] {
-  --c1: #6f9bd1; --c2: #da9f6e; --c3: #58a8c0; --c4: #d4bb6a; --c-other: #6f7b85;
-  --seq1: #8bb2e0; --seq2: #6f9bd1; --seq3: #4a78b0;
+  --c1: #5b9be6; --c2: #f29a5c; --c3: #6bc3d6; --c4: #ecca6a; --c-other: #707c87;
+  --seq1: #7fb0ee; --seq2: #5b9be6; --seq3: #3f7fd6;
   --grid: #26312c; --axis-line: #3d4b45;
 }
 

@@ -49,7 +49,7 @@ export default function App() {
       {busy && <div className="busy" role="status"><span className="pulse" />{busy}…</div>}
       {error && <div className="error" role="alert">{error}</div>}
 
-      {page === "overview" && <Overview state={state} go={go} />}
+      {page === "overview" && <Overview state={state} go={go} run={run} />}
       {page === "setup" && <SetupPage state={state} run={run} refresh={refresh} />}
       {page === "traffic" && <TrafficPage state={state} run={run} />}
       {page === "billing" && <BillingPage state={state} run={run} go={go} />}

@@ -16,3 +16,12 @@ export const setCurrency = (c: string | undefined) => { currency = (c || "inr").
 export const symbol = () => (currency === "inr" ? "₹" : currency === "usd" ? "$" : currency.toUpperCase() + " ");
 export const money = (cents: number | null | undefined) =>
   cents == null ? "—" : `${symbol()}${(cents / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** Reads the sample contract and locks it, unless terms are already locked. Lets any button work from a fresh reset. */
+export async function ensureLocked(alreadyLocked: boolean) {
+  if (alreadyLocked) return;
+  const sample = await api("/api/contract/sample");
+  const draft = await api("/api/contract/extract", { text: sample.text });
+  if (draft.problems.length > 0) throw new Error("The contract could not be locked: " + draft.problems.join("; "));
+  await api("/api/contract/lock", { text: sample.text, rules: draft.rules });
+}
