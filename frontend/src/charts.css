@@ -25,11 +25,6 @@
 .d-excluded::before { background: var(--c-other); }
 
 /* navigation: grouped tabs */
-.rail { gap: 2px; }
-.rail-cell { display: inline-flex; align-items: center; }
-.rail-sep { width: 1px; height: 22px; background: var(--line-strong); margin: 0 8px; }
-.rail-item { padding: 7px 14px; }
-.rail-item:has(.rail-n) { padding-left: 7px; }
 
 /* KPI row: plain tiles, one figure each */
 .kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-top: 20px; }

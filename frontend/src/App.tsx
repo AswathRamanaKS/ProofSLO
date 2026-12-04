@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, money, setCurrency, symbol } from "./api";
 import { Activity, BaselineChart, HowItWorks, Overview } from "./pages";
-import Aurora from "./Aurora";
 
 type Lane = { name: string; max_ttft_ms: number | null; price_per_1k: number; quote: string };
 type Rules = {
@@ -79,39 +78,9 @@ export default function App() {
 
   return (
     <div className="page">
-      <div className="bg-layer" aria-hidden="true">
-        <Aurora
-          colorStops={theme === "dark" ? ["#0a4a44", "#1e3fa8", "#0b5d52"] : ["#7ff0dc", "#a8cdfc", "#7ff0dc"]}
-          amplitude={1.2} blend={0.75} speed={0.6} height={0.55} glow={0.9} layers={3}
-          brightness={theme === "dark" ? 0.9 : 1} lightMode={theme === "light"}
-        />
-        <div className="bg-veil" />
-      </div>
-      <header className="topbar">
-        <div className="brand">
-          <svg className="mark" viewBox="0 0 28 28" width="30" height="30" aria-hidden="true">
-            <rect x="1" y="1" width="26" height="26" rx="7" fill="var(--accent)" />
-            <rect x="6" y="7" width="16" height="3" rx="1.5" fill="var(--on-accent)" />
-            <rect x="6" y="12.5" width="11" height="3" rx="1.5" fill="var(--on-accent)" opacity="0.8" />
-            <rect x="6" y="18" width="6" height="3" rx="1.5" fill="var(--on-accent)" opacity="0.6" />
-          </svg>
-          <div>
-            <h1>ProofSLO</h1>
-            <p className="sub">Bill every AI request at the speed it actually delivered.</p>
-          </div>
-        </div>
-        <div className="badges">
-          <span className={`badge ${state.stripe_mode === "sandbox" ? "ok" : "warn"}`}>
-            Stripe: {state.stripe_mode === "sandbox" ? "sandbox" : "offline mock"}
-          </span>
-          <span className={`badge ${state.llm ? "ok" : "warn"}`}>AI: {state.llm ?? "no key (fallback parser)"}</span>
-          <ThemeToggle theme={theme} flip={flipTheme} />
-          <button className="ghost" onClick={() => run("Resetting", () => api("/api/reset", {}))}>
-            Reset demo
-          </button>
-        </div>
-      </header>
-      <Nav state={state} page={page} />
+      <div className="bg-layer" aria-hidden="true" />
+      <Nav state={state} page={page} theme={theme} flipTheme={flipTheme}
+           onReset={() => run("Resetting", () => api("/api/reset", {}))} />
 
       {busy && <div className="busy" role="status"><span className="pulse" />{busy}…</div>}
       {error && <div className="error" role="alert">{error}</div>}
@@ -140,18 +109,6 @@ function useTheme(): [string, () => void] {
     setTheme(next);
   };
   return [theme, flip];
-}
-
-function ThemeToggle({ theme, flip }: { theme: string; flip: () => void }) {
-  return (
-    <button className="ghost icon" onClick={flip} aria-pressed={theme === "dark"} aria-label="Dark mode" title={theme === "dark" ? "Switch to light" : "Switch to dark"}>
-      {theme === "dark" ? (
-        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="10" cy="10" r="3.6" fill="none" stroke="currentColor" strokeWidth="1.8" /><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
-      ) : (
-        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M16.5 11.6A6.8 6.8 0 0 1 8.4 3.5a6.8 6.8 0 1 0 8.1 8.1z" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" /></svg>
-      )}
-    </button>
-  );
 }
 
 // ------------------------------------------------------------------ pages + navigation
@@ -183,31 +140,98 @@ function usePage(): [string, (p: string) => void] {
   return [page, (p: string) => { window.location.hash = "/" + p; }];
 }
 
-function Nav({ state, page }: { state: any; page: string }) {
+function Nav({ state, page, theme, flipTheme, onReset }: {
+  state: any; page: string; theme: string; flipTheme: () => void; onReset: () => void;
+}) {
   const done: Record<string, boolean> = {
     contract: !!state.terms,
     buyer: state.buyer?.status === "active",
     billing: !!state.last_invoice,
   };
   return (
-    <nav className="rail" aria-label="Pages">
-      {PAGES.map((p, i) => (
-        <span key={p.id} className="rail-cell">
-          {i > 0 && PAGES[i - 1].group !== p.group && <span className="rail-sep" aria-hidden="true" />}
-          <a href={`#/${p.id}`} className={`rail-item${page === p.id ? " on" : ""}${done[p.id] ? " done" : ""}`}
-             aria-current={page === p.id ? "page" : undefined}>
-            {p.n && (
-              <span className="rail-n">
-                {done[p.id] ? (
-                  <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                ) : p.n}
-              </span>
-            )}
-            {p.label}
-          </a>
-        </span>
-      ))}
-    </nav>
+    <header className="navbar">
+      <a className="brand" href="#/overview" aria-label="ProofSLO, home">
+        <svg className="mark" viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
+          <rect x="1" y="1" width="26" height="26" rx="8" fill="var(--accent)" />
+          <rect x="6" y="7" width="16" height="3" rx="1.5" fill="var(--on-accent)" />
+          <rect x="6" y="12.5" width="11" height="3" rx="1.5" fill="var(--on-accent)" opacity="0.8" />
+          <rect x="6" y="18" width="6" height="3" rx="1.5" fill="var(--on-accent)" opacity="0.6" />
+        </svg>
+        <span>ProofSLO</span>
+      </a>
+      <nav className="tabs" aria-label="Pages">
+        {PAGES.map((p, i) => (
+          <span key={p.id} className="tab-cell">
+            {i > 0 && PAGES[i - 1].group !== p.group && <span className="tab-sep" aria-hidden="true" />}
+            <a href={`#/${p.id}`} className={`tab${page === p.id ? " on" : ""}${done[p.id] ? " done" : ""}`}
+               aria-current={page === p.id ? "page" : undefined}>
+              {p.n && (
+                <span className="tab-n">
+                  {done[p.id] ? (
+                    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                  ) : p.n}
+                </span>
+              )}
+              {p.label}
+            </a>
+          </span>
+        ))}
+      </nav>
+      <SettingsMenu state={state} theme={theme} flipTheme={flipTheme} onReset={onReset} />
+    </header>
+  );
+}
+
+/** Everything that is configuration rather than content lives here: environment status, theme, reset. */
+function SettingsMenu({ state, theme, flipTheme, onReset }: {
+  state: any; theme: string; flipTheme: () => void; onReset: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const btn = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { setOpen(false); btn.current?.focus(); } };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
+  }, [open]);
+
+  const sandbox = state.stripe_mode === "sandbox";
+  return (
+    <div className="settings" ref={box}>
+      <button ref={btn} className="ghost settings-btn" aria-haspopup="true" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="10" cy="10" r="2.8" fill="none" stroke="currentColor" strokeWidth="1.7" /><path d="M10 2.2v2.1M10 15.7v2.1M2.2 10h2.1M15.7 10h2.1M4.5 4.5L6 6M14 14l1.5 1.5M4.5 15.5L6 14M14 6l1.5-1.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
+        Settings
+        <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true" className={`caret${open ? " up" : ""}`}><path d="M2 4.2l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </button>
+      {open && (
+        <div className="menu" role="group" aria-label="Settings">
+          <div className="menu-title">Environment</div>
+          <div className="menu-row">
+            <span>Stripe</span>
+            <span className={`status ${sandbox ? "ok" : "warn"}`}>{sandbox ? "Sandbox" : "Offline mock"}</span>
+          </div>
+          <div className="menu-row">
+            <span>AI</span>
+            <span className={`status ${state.llm ? "ok" : "warn"}`}>{state.llm ?? "No key (fallback parser)"}</span>
+          </div>
+          <div className="menu-sep" />
+          <div className="menu-title">Appearance</div>
+          <div className="menu-row">
+            <span>Theme</span>
+            <div className="seg" role="group" aria-label="Theme">
+              <button className={theme === "light" ? "on" : ""} aria-pressed={theme === "light"} onClick={() => theme !== "light" && flipTheme()}>Light</button>
+              <button className={theme === "dark" ? "on" : ""} aria-pressed={theme === "dark"} onClick={() => theme !== "dark" && flipTheme()}>Dark</button>
+            </div>
+          </div>
+          <div className="menu-sep" />
+          <button className="ghost menu-action" onClick={() => { setOpen(false); onReset(); }}>Reset demo</button>
+        </div>
+      )}
+    </div>
   );
 }
 
