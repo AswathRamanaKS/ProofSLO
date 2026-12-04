@@ -4,6 +4,8 @@
 
 An AI inference API can answer with HTTP 200 and still take seconds to send its first token. Most SLAs only promise uptime. ProofSLO lets an AI provider sell speed lanes (Fast, Standard, Slow) and bills each request in the lane it really delivered, verified from three sources, through Stripe.
 
+What is left to do and what comes next: [ROADMAP.md](ROADMAP.md).
+
 Built for *Make it Count* (Stripe × The Product Folks), Usage-Based track.
 
 ## How it works

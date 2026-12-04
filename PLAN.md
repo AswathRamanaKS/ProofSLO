@@ -1,3 +1,5 @@
+> **Current status and next steps: see [ROADMAP.md](ROADMAP.md).** This file is the original hackathon plan and is partly out of date (it still mentions USD and the old one-page flow).
+
 # ProofSLO build plan (Make it Count, demo Sat 5 Dec, 10:00)
 
 ## Scope (Option A: provider side)
