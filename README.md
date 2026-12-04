@@ -57,17 +57,17 @@ No Stripe key? The backend runs against an in-memory mock so you can click throu
 
 Tests: `cd backend && python -m pytest -q`
 
-## Demo script (about 4 minutes, no slides)
+## Demo script (about 3 minutes, no slides)
 
-1. **Contract → rules (AI).** Click *Extract rules with AI*. Show the lanes with the clause each came from. Click *Confirm & lock*: terms hash and the learned baseline appear.
-2. **Subscribe.** *Subscribe with Stripe Checkout*, pay with `4242 4242 4242 4242`, any future date, any CVC, a non-India address. The `checkout.session.completed` webhook turns the buyer *active*.
-3. **Normal traffic.** *Send traffic*: everything on time. Point at a long-prompt request with a 3–4 s first token that still counts as Fast, because the baseline expected it.
-4. **Slow buyer network.** Set *Buyer network* to slow, send: "Buyer's network, no change". The bill does not move.
-5. **Slow provider.** Set *Provider* to very slow, send: requests repriced into slower lanes. Show ProofMeter's held-back duplicates/retries. Click *Explain this batch*.
-6. **One real AI request (step 3b).** *Send a real request*: the backend streams a real model's answer as the provider, the browser times it as the buyer SDK, a probe hits the same model, and the rules decide the lane. Switch *Provider* to very slow and send again: repriced, with all three timings shown.
-7. **Bill.** *Settle verified usage to Stripe*, then *Refresh invoice preview*: the ledger and Stripe's preview match, lane by lane. Click *Explain the open bill*: AI tells the buyer why each lane was charged.
-8. **Charge.** *Finalize & charge invoice*: the test card is charged; open it in Stripe.
-9. **Late correction.** *Late correction → credit note*: late logs prove one Fast request was slow, the same rules reprice it, and a credit note appears on the final invoice.
+The **Overview** page always shows the next step. The whole demo is about eight clicks:
+
+1. **Setup → Read & lock contract.** One click: AI reads the contract, every rule quotes its clause, clean terms lock with a hash.
+2. **Setup → Subscribe with Stripe.** Pay with the Indian test card `4000 0035 6000 0008`, any future date and CVC, and complete the 3DS prompt.
+3. **Traffic → Normal → Send.** Everything is on time. Then pick *Slow buyer network* and send: "Buyer's network, no change". Then *Slow provider* and send: requests are repriced into slower lanes, with a plain-language summary.
+4. **Traffic → Try one real AI request.** A real model is timed by the provider, the browser and a probe, and billed by the same rules.
+5. **Billing → Bill usage.** Usage goes to Stripe; the page waits until Stripe's preview matches our ledger.
+6. **Billing → Charge invoice.** The test card is charged. *Test a late correction* issues a credit note.
+7. **Overview.** The bold box shows how much the buyer saved, with charts of how every request was decided.
 
 ## Project layout
 

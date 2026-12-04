@@ -14,21 +14,25 @@ function useAnalytics(state: any) {
   return a;
 }
 
-function Empty({ state, go }: { state: any; go: (p: string) => void }) {
-  const locked = !!state.terms;
+/** The one thing to do next, worked out from where the demo is. */
+function NextStep({ state, a, go }: { state: any; a: any; go: (p: string) => void }) {
+  const requests = a?.requests ?? 0;
+  const settled = (a?.settlements ?? []).length > 0;
+  const subscribed = state.buyer?.status === "active";
+  let step: { title: string; text: string; cta?: string; page?: string };
+  if (!state.terms) step = { title: "Set up the contract", text: "AI reads the speed contract and locks the billing rules. One click.", cta: "Start setup", page: "setup" };
+  else if (!subscribed) step = { title: "Subscribe the buyer", text: "Save a test card with Stripe Checkout.", cta: "Subscribe", page: "setup" };
+  else if (!requests) step = { title: "Send some traffic", text: "Pick a situation and send requests to see how each is decided.", cta: "Send traffic", page: "traffic" };
+  else if (!settled) step = { title: "Bill the verified usage", text: "Send the verified usage to Stripe.", cta: "Go to billing", page: "billing" };
+  else if (!state.last_invoice) step = { title: "Charge the invoice", text: "Stripe matches our numbers. Close the period and charge the card.", cta: "Go to billing", page: "billing" };
+  else step = { title: "All done", text: "The invoice is paid. Try a late correction, or send more traffic." };
   return (
-    <section>
-      <h2>No traffic yet</h2>
-      <p className="hint">
-        This page fills in as requests are verified. {locked
-          ? "The contract is locked, so send some traffic and the charts appear here."
-          : "Start by letting AI read the contract and locking its terms."}
-      </p>
-      <div className="row">
-        {!locked && <button onClick={() => go("contract")}>Read the contract</button>}
-        {locked && <button onClick={() => go("traffic")}>Send traffic</button>}
-        <button className="ghost" onClick={() => go("how")}>How it works</button>
+    <section className="next">
+      <div>
+        <div className="next-title">Next: {step.title}</div>
+        <div className="muted">{step.text}</div>
       </div>
+      {step.cta && <button onClick={() => go(step.page!)}>{step.cta}</button>}
     </section>
   );
 }
@@ -38,7 +42,13 @@ function Empty({ state, go }: { state: any; go: (p: string) => void }) {
 export function Overview({ state, go }: { state: any; go: (p: string) => void }) {
   const a = useAnalytics(state);
   if (!a) return <section><p className="muted">Loading the numbers…</p></section>;
-  if (!a.has_data) return <Empty state={state} go={go} />;
+  const hero = (
+    <header className="hero">
+      <h2>Every request, billed at the speed it delivered.</h2>
+      <p>AI reads the contract. Three clocks time every request. Fixed rules pick the lane, and Stripe bills it.</p>
+    </header>
+  );
+  if (!a.has_data) return <>{hero}<NextStep state={state} a={a} go={go} /></>;
 
   const n: number = a.requests;
   const d = a.by_decision;
@@ -78,20 +88,25 @@ export function Overview({ state, go }: { state: any; go: (p: string) => void })
 
   return (
     <>
-      <header className="hero">
-        <h2>Every request, billed at the speed it delivered.</h2>
+      {hero}
+      <NextStep state={state} a={a} go={go} />
+      <section className="savings">
+        <div>
+          <div className="savings-label">Saved by billing at the speed delivered</div>
+          <div className="savings-value">{money(a.adjustment_minor)}</div>
+        </div>
         <p>
-          What ProofSLO has verified so far: how each request was decided, what the buyer is billed, and where the
-          time went. Every chart has a table view with the same numbers.
+          {a.adjustment_minor > 0
+            ? <>That is {pct(a.adjustment_minor, a.purchased_minor)} less than the {money(a.purchased_minor)} the buyer would have paid with no speed check. Billed: <b>{money(a.billed_minor)}</b> for {nf(n)} requests.</>
+            : <>Every request arrived inside its lane, so nothing needed repricing. Billed: <b>{money(a.billed_minor)}</b> for {nf(n)} requests.</>}
         </p>
-      </header>
+      </section>
       <section className="plain-glass">
-        <div className="kpis kpis-flush">
-          <Kpi label="Requests verified" value={nf(n)} sub="matched on both sides, ready to bill" />
-          <Kpi label="Delivered on time" value={pct(d.on_time, n)} sub={`${nf(d.on_time)} of ${nf(n)} in the purchased lane`} />
+        <div className="kpis kpis-flush kpis-4">
+          <Kpi label="Requests verified" value={nf(n)} sub="matched on both sides" />
+          <Kpi label="Delivered on time" value={pct(d.on_time, n)} sub={`${nf(d.on_time)} of ${nf(n)}`} />
           <Kpi label="Repriced, provider slow" value={nf(d.provider_slow)} sub={`${pct(d.provider_slow, n)} billed in a slower lane`} />
-          <Kpi label="Buyer's network" value={nf(d.buyer_network)} sub="slow only for the buyer: no change" />
-          <Kpi label="Held back by ProofMeter" value={nf(a.held_back)} sub="duplicates, retries, missing records" />
+          <Kpi label="Buyer's network" value={nf(d.buyer_network)} sub="no change to the bill" />
         </div>
       </section>
 
@@ -102,7 +117,7 @@ export function Overview({ state, go }: { state: any; go: (p: string) => void })
           table={{ head: ["Outcome", "Requests", "Share", "Meaning"], rows: decided.map((x) => [x.label, x.value, pct(x.value, n), x.hint]) }}
         >
           <BarList rows={[...decided].sort((p, q) => q.value - p.value).map((x) => ({
-            label: x.label, value: x.value, color: x.color, display: `${nf(x.value)} · ${pct(x.value, n)}`, tip: x.hint,
+            label: x.label, value: x.value, color: x.color, display: `${pct(x.value, n)} (${nf(x.value)})`, tip: x.hint,
           }))} />
         </ChartCard>
 
@@ -146,7 +161,7 @@ export function Overview({ state, go }: { state: any; go: (p: string) => void })
         >
           <BarList rows={laneRows.map((l: any) => ({
             label: `${l.name} · ${money(l.price * 100)}/1k`, value: l.count, color: l.color,
-            display: `${nf(l.count)} · ${pct(l.count, n)}`, tip: `${nf(l.count)} requests billed in the ${l.name} lane`,
+            display: `${pct(l.count, n)} (${nf(l.count)})`, tip: `${nf(l.count)} requests billed in the ${l.name} lane`,
           }))} />
           <p className="chart-note">
             {laneRows.map((l: any) => `${l.name}: ${money(l.count * l.price * 100 / 1000)}`).join("  ·  ")}
@@ -267,7 +282,7 @@ export function HowItWorks({ go }: { go: (p: string) => void }) {
           ))}
         </ol>
         <div className="row">
-          <button onClick={() => go("contract")}>Try it: read the contract</button>
+          <button onClick={() => go("setup")}>Try it: read the contract</button>
           <button className="ghost" onClick={() => go("overview")}>See the numbers</button>
         </div>
       </section>
