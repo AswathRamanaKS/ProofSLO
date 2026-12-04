@@ -260,3 +260,14 @@ details textarea { margin-bottom: 8px; }
 details.more { margin: 0 0 28px; padding: 0; border-top: none; }
 details.more > summary { font-size: 16px; padding: 4px 4px 16px; }
 details.more > .chart-grid { margin-top: 0; }
+
+/* donut */
+.donut { position: relative; display: flex; align-items: center; gap: 28px; flex-wrap: wrap; }
+.donut svg { flex: none; }
+.donut-value { fill: var(--text); font-size: 34px; font-weight: 800; letter-spacing: -0.02em; font-family: var(--font); font-variant-numeric: tabular-nums; }
+.donut-label { fill: var(--muted); font-size: 14px; font-weight: 600; font-family: var(--font); }
+.donut-legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; flex: 1 1 200px; min-width: 200px; font-size: 15px; }
+.donut-legend li { display: grid; grid-template-columns: 14px 1fr auto auto; gap: 10px; align-items: center; cursor: default; }
+.donut-name { color: var(--text); font-weight: 500; }
+.donut-legend b { font-variant-numeric: tabular-nums; }
+.donut-count { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 44px; text-align: right; }

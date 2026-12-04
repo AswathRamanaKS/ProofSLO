@@ -143,6 +143,57 @@ export function BarList({ rows, max }: { rows: BarRow[]; max?: number }) {
   );
 }
 
+// ---------------------------------------------------------------- donut (ring) chart
+
+export type Slice = { label: string; value: number; color: string; tip?: string };
+
+/** A ring split into parts, with the headline figure in the middle and a legend that carries the numbers. */
+export function Donut({ slices, centerValue, centerLabel }: { slices: Slice[]; centerValue: string; centerLabel: string }) {
+  const total = slices.reduce((t, x) => t + x.value, 0) || 1;
+  const size = 200, stroke = 30, r = (size - stroke) / 2, C = 2 * Math.PI * r;
+  const live = slices.filter((x) => x.value > 0);
+  const gap = live.length > 1 ? 3 : 0;
+  const { wrap, show, hide, view } = useTip();
+  const [hot, setHot] = useState<string | null>(null);
+  let offset = 0;
+  return (
+    <div className="donut" ref={wrap} onMouseLeave={() => { hide(); setHot(null); }}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img"
+           aria-label={`${centerValue} ${centerLabel}. ` + slices.map((x) => `${x.label} ${Math.round((x.value / total) * 100)} percent`).join(", ")}>
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--grid)" strokeWidth={stroke} />
+        <g transform={`rotate(-90 ${size / 2} ${size / 2})`}>
+          {live.map((x) => {
+            const len = (x.value / total) * C;
+            const seg = (
+              <circle key={x.label} cx={size / 2} cy={size / 2} r={r} fill="none" stroke={x.color}
+                      strokeWidth={hot === x.label ? stroke + 4 : stroke}
+                      strokeDasharray={`${Math.max(0, len - gap)} ${C - Math.max(0, len - gap)}`} strokeDashoffset={-offset}
+                      opacity={hot === null || hot === x.label ? 1 : 0.45}
+                      style={{ transition: "stroke-width 120ms ease-out, opacity 120ms ease-out" }}
+                      onMouseMove={(e) => { setHot(x.label); show(e.clientX, e.clientY, <><b>{x.label}</b><br />{nf(x.value)} · {Math.round((x.value / total) * 100)}%{x.tip && <><br />{x.tip}</>}</>); }} />
+            );
+            offset += len;
+            return seg;
+          })}
+        </g>
+        <text x={size / 2} y={size / 2 + 2} textAnchor="middle" className="donut-value">{centerValue}</text>
+        <text x={size / 2} y={size / 2 + 26} textAnchor="middle" className="donut-label">{centerLabel}</text>
+      </svg>
+      <ul className="donut-legend">
+        {slices.map((x) => (
+          <li key={x.label} onMouseEnter={() => setHot(x.label)} onMouseLeave={() => setHot(null)}>
+            <Swatch color={x.color} />
+            <span className="donut-name">{x.label}</span>
+            <b>{Math.round((x.value / total) * 100)}%</b>
+            <span className="donut-count">({nf(x.value)})</span>
+          </li>
+        ))}
+      </ul>
+      {view}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- stacked bars (one row per batch)
 
 export function StackedBars({ rows }: { rows: { label: string; total: number; parts: { key: string; label: string; color: string; value: number }[] }[] }) {

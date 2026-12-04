@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, money } from "./api";
-import { BarList, ChartCard, Columns, DECISIONS, Kpi, Legend, Lines, Point, Scatter, StackedBars, nf } from "./charts";
+import { BarList, ChartCard, Columns, DECISIONS, Donut, Kpi, Legend, Lines, Point, Scatter, StackedBars, nf } from "./charts";
 
 const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : "0%");
 
@@ -117,9 +117,10 @@ export function Overview({ state, go }: { state: any; go: (p: string) => void })
           takeaway={`${pct(d.on_time, n)} were on time. ${nf(d.provider_slow)} were slow because of the provider, ${nf(d.buyer_network)} because of the buyer's own network.`}
           table={{ head: ["Outcome", "Requests", "Share", "Meaning"], rows: decided.map((x) => [x.label, x.value, pct(x.value, n), x.hint]) }}
         >
-          <BarList rows={[...decided].sort((p, q) => q.value - p.value).map((x) => ({
-            label: x.label, value: x.value, color: x.color, display: `${pct(x.value, n)} (${nf(x.value)})`, tip: x.hint,
-          }))} />
+          <Donut
+            centerValue={pct(d.on_time, n)} centerLabel="on time"
+            slices={[...decided].sort((p, q) => q.value - p.value).map((x) => ({ label: x.label, value: x.value, color: x.color, tip: x.hint }))}
+          />
         </ChartCard>
 
         <ChartCard
@@ -140,10 +141,10 @@ export function Overview({ state, go }: { state: any; go: (p: string) => void })
           takeaway={`${pct(topLane.count, n)} were billed in the ${topLane.name} lane.`}
           table={{ head: ["Lane", "Requests", "Price / 1k"], rows: laneRows.map((l: any) => [l.name, l.count, money(l.price * 100)]) }}
         >
-          <BarList rows={laneRows.map((l: any) => ({
-            label: `${l.name} (${money(l.price * 100)} per 1k)`, value: l.count, color: l.color,
-            display: `${pct(l.count, n)} (${nf(l.count)})`, tip: `${nf(l.count)} requests billed in the ${l.name} lane`,
-          }))} />
+          <Donut
+            centerValue={pct(topLane.count, n)} centerLabel={`in ${topLane.name}`}
+            slices={laneRows.map((l: any) => ({ label: `${l.name} (${money(l.price * 100)} per 1k)`, value: l.count, color: l.color, tip: `Billed in the ${l.name} lane` }))}
+          />
         </ChartCard>
 
         <ChartCard
