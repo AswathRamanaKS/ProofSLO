@@ -16,6 +16,7 @@ to the Master Services Agreement between Nimbus Inference Inc. ("Provider") and 
 3.1 Scheduled maintenance every Sunday from 02:00 to 04:00 UTC is excluded. Requests in this window are billed in the purchased lane.
 3.2 Requests rejected or throttled because the Customer exceeded its rate limit are excluded.
 3.3 Delays caused by the Customer's own network are excluded and do not change the billed lane.
+3.4 Requests that return an empty or cut-off response, confirmed by both the Customer's SDK and the Provider's logs, are not billed.
 
 4. Disputes
 4.1 Where the three sources disagree, or a source is missing, the request is billed in the purchased lane and flagged for review.

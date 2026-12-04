@@ -31,14 +31,14 @@ CREATE TABLE IF NOT EXISTS provider_records (
     request_id TEXT, attempt INTEGER,
     received_ms INTEGER, first_token_ms INTEGER,
     model TEXT, prompt_tokens INTEGER, cached INTEGER, rate_limited INTEGER,
-    batch_id TEXT
+    batch_id TEXT, output_ok INTEGER DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS buyer_records (
     rowid INTEGER PRIMARY KEY,
     request_id TEXT, attempt INTEGER,
     sent_ms INTEGER, first_token_ms INTEGER,
-    batch_id TEXT
+    batch_id TEXT, output_ok INTEGER DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS probe_samples (
@@ -103,6 +103,11 @@ def connect():
 def init():
     with connect() as conn:
         conn.executescript(SCHEMA)
+        # databases created before the correctness check get the new column
+        for table in ("provider_records", "buyer_records"):
+            cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+            if "output_ok" not in cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN output_ok INTEGER DEFAULT 1")
 
 
 def reset_demo_data():

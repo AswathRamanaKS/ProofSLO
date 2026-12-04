@@ -4,7 +4,7 @@ import json
 from . import db, service
 from .stripe_billing import cents_per_request
 
-DECISIONS = ("on_time", "provider_slow", "buyer_network", "disputed", "excluded")
+DECISIONS = ("on_time", "provider_slow", "buyer_network", "disputed", "excluded", "failed_check")
 
 
 def _price_minor(rules, catalog, lane):

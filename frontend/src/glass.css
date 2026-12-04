@@ -271,3 +271,8 @@ details.more > .chart-grid { margin-top: 0; }
 .donut-name { color: var(--text); font-weight: 500; }
 .donut-legend b { font-variant-numeric: tabular-nums; }
 .donut-count { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 44px; text-align: right; }
+
+.notice { margin: 10px 0 14px; padding: 14px 16px; border-radius: var(--radius-sm); background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--surface)); }
+.notice p { margin: 0 0 10px; max-width: 64ch; }
+a.btn { display: inline-flex; align-items: center; height: 42px; padding: 0 18px; border-radius: var(--radius-ctl); background: var(--accent); color: var(--on-accent); font-weight: 700; font-size: 15px; text-decoration: none; transition: background-color 150ms ease-out; }
+a.btn:hover { background: var(--accent-hover); }

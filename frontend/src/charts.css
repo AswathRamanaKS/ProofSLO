@@ -6,12 +6,12 @@
 /* Cool blue with a warm orange highlight, plus teal, gold and grey. Checked with the palette
    validator: passes the normal-vision and colour-blind separation tests in both themes. */
 :root {
-  --c1: #2f78d8; --c2: #ef8a45; --c3: #35a7b8; --c4: #e5b93f; --c-other: #9aa4af;
+  --c1: #2f78d8; --c2: #ef8a45; --c3: #35a7b8; --c4: #e5b93f; --c-other: #9aa4af; --c5: #c9485b;
   --seq1: #2f78d8; --seq2: #6aa2e8; --seq3: #a5c6f0;
   --grid: #e7e9e6; --axis-line: #c4c9c5;
 }
 :root[data-theme="dark"] {
-  --c1: #5b9be6; --c2: #f29a5c; --c3: #6bc3d6; --c4: #ecca6a; --c-other: #707c87;
+  --c1: #5b9be6; --c2: #f29a5c; --c3: #6bc3d6; --c4: #ecca6a; --c-other: #707c87; --c5: #e06c80;
   --seq1: #7fb0ee; --seq2: #5b9be6; --seq3: #3f7fd6;
   --grid: #26312c; --axis-line: #3d4b45;
 }
@@ -25,6 +25,7 @@
 .d-buyer_network::before { background: var(--c3); }
 .d-disputed::before { background: var(--c4); }
 .d-excluded::before { background: var(--c-other); }
+.d-failed_check::before { background: var(--c5); }
 
 /* navigation: grouped tabs */
 

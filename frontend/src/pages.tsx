@@ -47,8 +47,8 @@ export function Overview({ state, go, run }: { state: any; go: (p: string) => vo
   if (!data) return <section><p className="muted">Loading the numbers…</p></section>;
   const hero = (
     <header className="hero">
-      <h2>Every request, billed at the speed it delivered.</h2>
-      <p>AI reads the contract. Three clocks time every request. Fixed rules pick the lane, and Stripe bills it.</p>
+      <h2>Pay for what your AI actually delivered.</h2>
+      <p>AI reads the contract. Every call is traced and checked against what was promised: how fast it was, and whether the answer was usable. Fixed rules decide the bill, and Stripe charges it.</p>
     </header>
   );
 
@@ -86,7 +86,7 @@ export function Overview({ state, go, run }: { state: any; go: (p: string) => vo
     { key: "over", label: "Over a limit: repriced", color: "var(--c2)" },
     { key: "other", label: "Disputed or excluded", color: "var(--c-other)" },
   ];
-  const clsOf = (k: string) => (k === "provider_slow" ? "over" : k === "disputed" || k === "excluded" ? "other" : "within");
+  const clsOf = (k: string) => (k === "provider_slow" ? "over" : k === "disputed" || k === "excluded" || k === "failed_check" ? "other" : "within");
   const labelOf = (k: string) => DECISIONS.find((x) => x.key === k)?.label ?? k;
   const points: Point[] = a.points.map((p: any) => ({ tokens: p.tokens, ratio: p.ratio, ttft: p.ttft, limit: p.limit, cls: clsOf(p.decision), label: labelOf(p.decision) }));
   const classCount = (k: string) => points.filter((p) => p.cls === k).length;
@@ -106,6 +106,7 @@ export function Overview({ state, go, run }: { state: any; go: (p: string) => vo
     return { name: l.name, count, color: laneColors[i] ?? "var(--seq3)", price: l.price_per_1k };
   });
 
+  const notBilledCount = a.by_billed_lane?.none ?? 0;
   const topLane = [...laneRows].sort((p: any, q: any) => q.count - p.count)[0];
   return (
     <>
@@ -113,12 +114,12 @@ export function Overview({ state, go, run }: { state: any; go: (p: string) => vo
       <NextStep state={state} a={a} go={go} onSample={loadSample} />
       <section className="savings">
         <div>
-          <div className="savings-label">Saved by billing at the speed delivered</div>
+          <div className="savings-label">Saved by paying only for what was delivered</div>
           <div className="savings-value">{money(a.adjustment_minor)}</div>
         </div>
         <p>
           {empty ? <>Send some traffic, or load sample data, to see how much the buyer saves.</> : a.adjustment_minor > 0
-            ? <>That is {pct(a.adjustment_minor, a.purchased_minor)} less than the {money(a.purchased_minor)} the buyer would have paid with no speed check. Billed: <b>{money(a.billed_minor)}</b> for {nf(n)} requests.</>
+            ? <>That is {pct(a.adjustment_minor, a.purchased_minor)} less than the {money(a.purchased_minor)} the buyer would have paid with no checks. Billed: <b>{money(a.billed_minor)}</b> for {nf(n)} requests.</>
             : <>Every request arrived inside its lane, so nothing needed repricing. Billed: <b>{money(a.billed_minor)}</b> for {nf(n)} requests.</>}
         </p>
       </section>
@@ -134,7 +135,7 @@ export function Overview({ state, go, run }: { state: any; go: (p: string) => vo
       <div className="chart-grid">
         <ChartCard
           title="Were requests on time?"
-          takeaway={empty ? "No requests yet. Send traffic or load sample data." : `${pct(d.on_time, n)} were on time. ${nf(d.provider_slow)} were slow because of the provider, ${nf(d.buyer_network)} because of the buyer's own network.`}
+          takeaway={empty ? "No requests yet. Send traffic or load sample data." : `${pct(d.on_time, n)} were on time. ${nf(d.provider_slow)} were slow because of the provider, ${nf(d.buyer_network)} because of the buyer's own network.${d.failed_check ? ` ${nf(d.failed_check)} had a bad answer and were not billed.` : ""}`}
           table={{ head: ["Outcome", "Requests", "Share", "Meaning"], rows: decided.map((x) => [x.label, x.value, pct(x.value, n), x.hint]) }}
         >
           <Donut
@@ -151,7 +152,7 @@ export function Overview({ state, go, run }: { state: any; go: (p: string) => vo
           table={{ head: ["", "Amount"], rows: [["If every request were billed in the purchased lane", money(a.purchased_minor)], ["Billed after verification", money(a.billed_minor)], ["Returned through repricing", money(a.adjustment_minor)]] }}
         >
           <BarList max={Math.max(a.purchased_minor, a.billed_minor)} rows={[
-            { label: "Without speed check", value: a.purchased_minor, color: "var(--c-other)", display: money(a.purchased_minor), tip: "The bill if every request were charged at the purchased lane's price" },
+            { label: "Without checks", value: a.purchased_minor, color: "var(--c-other)", display: money(a.purchased_minor), tip: "The bill if every request were charged at the purchased lane's price" },
             { label: "With ProofSLO", value: a.billed_minor, color: "var(--c1)", display: money(a.billed_minor), tip: "Each request in the lane it really delivered" },
           ]} />
         </ChartCard>
@@ -163,7 +164,10 @@ export function Overview({ state, go, run }: { state: any; go: (p: string) => vo
         >
           <Donut
             centerValue={empty ? "–" : pct(topLane.count, n)} centerLabel={empty ? "no data yet" : `in ${topLane.name}`}
-            slices={laneRows.map((l: any) => ({ label: `${l.name} (${money(l.price * 100)} per 1k)`, value: l.count, color: l.color, tip: `Billed in the ${l.name} lane` }))}
+            slices={[
+              ...laneRows.map((l: any) => ({ label: `${l.name} (${money(l.price * 100)} per 1k)`, value: l.count, color: l.color, tip: `Billed in the ${l.name} lane` })),
+              ...(notBilledCount > 0 ? [{ label: "Not billed (bad answer)", value: notBilledCount, color: "var(--c5)", tip: "Empty or cut-off answers confirmed by both sides" }] : []),
+            ]}
           />
         </ChartCard>
 
@@ -317,6 +321,7 @@ export function HowItWorks({ go }: { go: (p: string) => void }) {
             <tr><td>Only the buyer saw it slow</td><td>Buyer's network</td><td>The purchased lane, no change</td></tr>
             <tr><td>Sources disagree, or one is missing</td><td>Disputed, flagged</td><td>The purchased lane</td></tr>
             <tr><td>Maintenance window or customer rate limit</td><td>Excluded</td><td>The purchased lane</td></tr>
+            <tr><td>Empty or cut-off answer, confirmed by both sides</td><td>Bad answer</td><td>Not billed</td></tr>
             <tr><td>Inside the lane limit</td><td>On time</td><td>The purchased lane</td></tr>
           </tbody>
         </table>

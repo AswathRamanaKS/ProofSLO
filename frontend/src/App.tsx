@@ -52,7 +52,7 @@ export default function App() {
       {page === "overview" && <Overview state={state} go={go} run={run} />}
       {page === "setup" && <SetupPage state={state} run={run} refresh={refresh} />}
       {page === "traffic" && <TrafficPage state={state} run={run} />}
-      {page === "billing" && <BillingPage state={state} run={run} go={go} />}
+      {page === "billing" && <BillingPage state={state} run={run} go={go} refresh={refresh} />}
       {page === "activity" && <Activity state={state} />}
       {page === "how" && <HowItWorks go={go} />}
     </div>

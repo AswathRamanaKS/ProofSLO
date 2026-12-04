@@ -11,6 +11,7 @@ export const DECISIONS: { key: string; label: string; color: string; hint: strin
   { key: "buyer_network", label: "Slow on buyer's network", color: "var(--c3)", hint: "Only the buyer saw it slow: no change to the bill" },
   { key: "disputed", label: "Disputed", color: "var(--c4)", hint: "Sources disagree or are missing: billed in the purchased lane" },
   { key: "excluded", label: "Excluded", color: "var(--c-other)", hint: "Maintenance window or customer rate limit: billed in the purchased lane" },
+  { key: "failed_check", label: "Bad answer, not billed", color: "var(--c5)", hint: "Empty or cut-off answer confirmed by both sides: not billed" },
 ];
 
 export const nf = (n: number) => Math.round(n).toLocaleString("en-IN");

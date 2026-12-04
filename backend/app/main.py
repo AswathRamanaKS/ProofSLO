@@ -122,12 +122,14 @@ class BatchIn(BaseModel):
     n: int = 60
     buyer_delay_ms: int = 0
     provider_delay_ms: int = 0
+    bad_output_rate: float = 0.0
 
 
 @app.post("/api/traffic")
 def traffic(body: BatchIn):
     try:
-        return service.run_batch(max(1, min(body.n, 300)), body.buyer_delay_ms, body.provider_delay_ms)
+        return service.run_batch(max(1, min(body.n, 300)), body.buyer_delay_ms, body.provider_delay_ms,
+                                 bad_output_rate=max(0.0, min(body.bad_output_rate, 0.9)))
     except Exception as exc:
         fail(exc)
 
@@ -165,6 +167,7 @@ class LiveIn(BaseModel):
     request_id: str
     prompt: str
     provider_delay_ms: int = 0
+    break_output: bool = False
 
 
 @app.post("/api/live/request")
@@ -173,7 +176,8 @@ def live_request(body: LiveIn):
     if not service.current_terms():
         raise HTTPException(400, "Lock the contract terms first.")
     return StreamingResponse(
-        live.provider_stream(body.request_id, body.prompt[:4000], max(0, min(body.provider_delay_ms, 10000))),
+        live.provider_stream(body.request_id, body.prompt[:4000], max(0, min(body.provider_delay_ms, 10000)),
+                             body.break_output),
         media_type="text/plain; charset=utf-8",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -183,13 +187,14 @@ class LiveReportIn(BaseModel):
     request_id: str
     sent_ms: int
     first_token_ms: int | None = None
+    output_ok: bool = True
 
 
 @app.post("/api/live/report")
 def live_report(body: LiveReportIn):
     """The buyer SDK's timing report. The fixed rules decide the lane."""
     try:
-        return live.buyer_report(service.current_terms(), body.request_id, body.sent_ms, body.first_token_ms)
+        return live.buyer_report(service.current_terms(), body.request_id, body.sent_ms, body.first_token_ms, body.output_ok)
     except Exception as exc:
         fail(exc)
 

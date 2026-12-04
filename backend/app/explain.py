@@ -18,6 +18,7 @@ def _stats(decisions):
         "provider_slow": len(slow),
         "buyer_network": len(buyer),
         "disputed": len(disputed),
+        "failed_check": len([d for d in decisions if d["decision"] == "failed_check"]),
         "avg_network_ms_buyer_cases": avg(buyer, "network_ms"),
         "avg_provider_ttft_slow_cases": avg(slow, "provider_ttft"),
         "dispute_reasons": sorted({d["reason"] for d in disputed})[:5],
@@ -37,6 +38,9 @@ def _template(stats):
     if stats["disputed"]:
         parts.append(f"{stats['disputed']} could not be settled because the sources disagreed or data was "
                      "missing; they stay billed in the purchased lane until someone reviews them.")
+    if stats.get("failed_check"):
+        parts.append(f"{stats['failed_check']} came back empty or cut off, confirmed by both the buyer and the "
+                     "provider, so they were not billed.")
     if len(parts) == 1:
         parts.append("Every request was delivered within the purchased lane.")
     return " ".join(parts)
@@ -59,7 +63,7 @@ def _invoice_facts(decisions, catalog):
     """Per billed lane: count, amount, and why requests landed there. Computed by code."""
     lanes = {}
     for d in decisions:
-        lane = lanes.setdefault(d["billed_lane"], {"lane": d["billed_lane"], "requests": 0, "by_decision": {},
+        lane = lanes.setdefault(d["billed_lane"], {"lane": "not billed" if d["billed_lane"] == "none" else d["billed_lane"], "requests": 0, "by_decision": {},
                                                    "examples": []})
         lane["requests"] += 1
         lane["by_decision"][d["decision"]] = lane["by_decision"].get(d["decision"], 0) + 1
@@ -99,6 +103,8 @@ def _invoice_template(facts):
         if b.get("disputed"):
             why.append(f"{n(b['disputed'], 'had', 'had')} sources that disagreed or were missing, so stay in the "
                        "purchased lane, flagged for review")
+        if b.get("failed_check"):
+            why.append(f"{n(b['failed_check'], 'came', 'came')} back empty or cut off, confirmed by both sides, so not billed")
         if b.get("excluded"):
             why.append(f"{n(b['excluded'], 'fell', 'fell')} under a contract exclusion (maintenance or your rate limit)")
         head = f"{n(f['requests'], 'request', 'requests')}, {_symbol()}{f['amount']:.2f}"

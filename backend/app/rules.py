@@ -7,6 +7,8 @@ Rules, in order:
 4. Provider delivered within the purchased lane:
       buyer saw it slow  -> buyer's network, no change.
       otherwise          -> on time.
+0. (after exclusions) Empty or cut-off answer confirmed by BOTH buyer and provider -> not billed;
+   confirmed by only one -> disputed.
 5. Provider was slower than the purchased lane:
       buyer also slow AND probes also slow -> provider slow, reprice into the delivered lane.
       otherwise                             -> disputed, billed in purchased lane.
@@ -22,6 +24,7 @@ DECISIONS = {
     "buyer_network": "Only the buyer saw it slow: buyer's network, no change",
     "disputed": "Sources disagree or data is missing: billed in purchased lane, flagged",
     "excluded": "Contract exclusion: billed in purchased lane",
+    "failed_check": "Empty or cut-off answer confirmed by both sides: not billed",
 }
 
 
@@ -41,7 +44,7 @@ def in_maintenance(ts_ms, windows):
 
 
 def decide(rules, thresholds, purchased_lane, provider_ttft, buyer_ttft, probe_ttft,
-           received_ms, rate_limited):
+           received_ms, rate_limited, provider_output_ok=True, buyer_output_ok=True):
     """Return (decision, delivered_lane, billed_lane, reason)."""
     order = [name for name, _ in thresholds]
     rank = order.index
@@ -51,6 +54,16 @@ def decide(rules, thresholds, purchased_lane, provider_ttft, buyer_ttft, probe_t
         return "excluded", None, purchased_lane, "Customer exceeded its rate limit (contract exclusion)"
     if received_ms is not None and in_maintenance(received_ms, rules.get("maintenance_windows", [])):
         return "excluded", None, purchased_lane, "Scheduled maintenance window (contract exclusion)"
+
+    # Correctness check (mechanical): an empty or cut-off answer is not billed, but only when the buyer's
+    # own check AND the provider's log both say it failed. One side alone is a dispute, billed normally.
+    if rules.get("exclude_failed_output"):
+        if not provider_output_ok and not buyer_output_ok:
+            return "failed_check", None, "none", (
+                "Empty or cut-off answer, confirmed by the buyer's SDK and the provider's log: not billed")
+        if provider_output_ok != buyer_output_ok:
+            return "disputed", None, purchased_lane, (
+                "The buyer's check and the provider's log disagree about the answer: billed normally, flagged")
 
     if provider_ttft is None or buyer_ttft is None or probe_ttft is None:
         missing = [n for n, v in (("provider", provider_ttft), ("buyer", buyer_ttft), ("probe", probe_ttft)) if v is None]

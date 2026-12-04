@@ -136,3 +136,34 @@ def test_live_request_and_invoice_explanation():
     lanes = {l["lane"] for l in result["lines"]}
     assert "fast" in lanes and slow["billed_lane"] in lanes
     assert all(l["text"] for l in result["lines"])
+
+
+def test_failed_output_is_not_billed_only_when_both_sides_agree():
+    r = locked_rules()
+    assert r["exclude_failed_output"] is True
+    limits = [("fast", 1000), ("standard", 3000), ("slow", None)]
+
+    both = rules.decide(r, limits, "fast", 500, 560, 520, None, False, provider_output_ok=False, buyer_output_ok=False)
+    assert both[0] == "failed_check" and both[2] == "none"
+
+    one_side = rules.decide(r, limits, "fast", 500, 560, 520, None, False, provider_output_ok=True, buyer_output_ok=False)
+    assert one_side[0] == "disputed" and one_side[2] == "fast"
+
+    off = dict(r, exclude_failed_output=False)
+    ignored = rules.decide(off, limits, "fast", 500, 560, 520, None, False, provider_output_ok=False, buyer_output_ok=False)
+    assert ignored[0] == "on_time"
+
+
+def test_broken_answers_in_a_batch_are_left_off_the_bill():
+    from app import db, service
+    db.init()
+    db.reset_demo_data()
+    service.lock_terms(CONTRACT, locked_rules())
+    result = service.run_batch(80, bad_output_rate=0.4, seed=3)
+    failed = result["decision_counts"].get("failed_check", 0)
+    assert failed > 0
+    rows = db.rows("SELECT billed_lane FROM decisions WHERE decision='failed_check'")
+    assert len(rows) == failed and all(r["billed_lane"] == "none" for r in rows)
+    # default traffic has no broken answers, so nothing else changes
+    clean = service.run_batch(40, seed=5)
+    assert "failed_check" not in clean["decision_counts"]

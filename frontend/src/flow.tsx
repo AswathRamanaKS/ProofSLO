@@ -25,6 +25,7 @@ export const DECISION_LABEL: Record<string, string> = {
   buyer_network: "Buyer's network",
   disputed: "Disputed",
   excluded: "Excluded",
+  failed_check: "Bad answer, not billed",
 };
 
 // ================================================================ Setup: contract + subscribe
@@ -166,9 +167,10 @@ function SubscribePanel({ state, run, refresh }: { state: any; run: Run; refresh
 // ================================================================ Traffic: send requests + one real request
 
 const SCENARIOS = [
-  { key: "normal", label: "Normal", buyer: 0, provider: 0 },
-  { key: "buyer", label: "Slow buyer network", buyer: 3500, provider: 0 },
-  { key: "provider", label: "Slow provider", buyer: 0, provider: 3500 },
+  { key: "normal", label: "Normal", buyer: 0, provider: 0, bad: 0 },
+  { key: "buyer", label: "Slow buyer network", buyer: 3500, provider: 0, bad: 0 },
+  { key: "provider", label: "Slow provider", buyer: 0, provider: 3500, bad: 0 },
+  { key: "broken", label: "Broken answers", buyer: 0, provider: 0, bad: 0.3 },
 ];
 
 export function TrafficPage({ state, run }: { state: any; run: Run }) {
@@ -191,7 +193,7 @@ function TrafficPanel({ state, run }: { state: any; run: Run }) {
   const send = () =>
     run("Sending traffic", async () => {
       const sc = SCENARIOS.find((s) => s.key === scenario)!;
-      const result = await api("/api/traffic", { n: N, buyer_delay_ms: sc.buyer, provider_delay_ms: sc.provider });
+      const result = await api("/api/traffic", { n: N, buyer_delay_ms: sc.buyer, provider_delay_ms: sc.provider, bad_output_rate: sc.bad });
       setBatch(result);
       setStory(null);
       setRows(await api(`/api/decisions?batch_id=${result.batch_id}&limit=300`));
@@ -253,9 +255,16 @@ function TrafficPanel({ state, run }: { state: any; run: Run }) {
   );
 }
 
+// The buyer's own mechanical check of what arrived: something came back, it is not an error, and it was not cut off mid-sentence.
+const isGoodAnswer = (text: string) => {
+  const t = text.trim();
+  return t.length > 0 && !t.includes("[model error") && /[.!?)\"'\]*\u2026]$/.test(t);
+};
+
 function LivePanel({ state }: { state: any }) {
   const [prompt, setPrompt] = useState("In two sentences, why do interactive AI products care about time to first token?");
   const [slow, setSlow] = useState(false);
+  const [cut, setCut] = useState(false);
   const [answer, setAnswer] = useState("");
   const [result, setResult] = useState<any>(null);
   const [status, setStatus] = useState("");
@@ -267,11 +276,12 @@ function LivePanel({ state }: { state: any }) {
     const requestId = `live_${Date.now().toString(36)}`;
     const sent = Date.now();
     let first: number | null = null;
+    let full = "";
     try {
       const res = await fetch("/api/live/request", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ request_id: requestId, prompt, provider_delay_ms: slow ? 3500 : 0 }),
+        body: JSON.stringify({ request_id: requestId, prompt, provider_delay_ms: slow ? 3500 : 0, break_output: cut }),
       });
       if (!res.ok || !res.body) throw new Error((await res.json().catch(() => ({}))).detail || "Request failed");
       const reader = res.body.getReader();
@@ -281,10 +291,11 @@ function LivePanel({ state }: { state: any }) {
         if (done) break;
         const chunk = decoder.decode(value, { stream: true });
         if (first === null && chunk.trim()) { first = Date.now(); setStatus("Streaming…"); }
+        full += chunk;
         setAnswer((a) => a + chunk);
       }
       setStatus("Checking all three clocks…");
-      setResult(await api("/api/live/report", { request_id: requestId, sent_ms: sent, first_token_ms: first }));
+      setResult(await api("/api/live/report", { request_id: requestId, sent_ms: sent, first_token_ms: first, output_ok: isGoodAnswer(full) }));
       setStatus("");
     } catch (e: any) {
       setError(e.message);
@@ -301,6 +312,7 @@ function LivePanel({ state }: { state: any }) {
       <div className="row">
         <input className="grow" value={prompt} onChange={(e) => setPrompt(e.target.value)} aria-label="Prompt" />
         <label className="check"><input type="checkbox" checked={slow} onChange={(e) => setSlow(e.target.checked)} /> Slow provider</label>
+        <label className="check"><input type="checkbox" checked={cut} onChange={(e) => setCut(e.target.checked)} /> Cut the answer off</label>
         <button disabled={!state.terms || !!status} onClick={send}>Send</button>
       </div>
       {status && <p className="muted"><span className="pulse inline" /> {status}</p>}
@@ -324,7 +336,7 @@ function LivePanel({ state }: { state: any }) {
 
 // ================================================================ Billing: bill usage, then charge
 
-export function BillingPage({ state, run, go }: { state: any; run: Run; go: (p: string) => void }) {
+export function BillingPage({ state, run, go, refresh }: { state: any; run: Run; go: (p: string) => void; refresh: () => void }) {
   const [billing, setBilling] = useState<{ ledger: any; preview: Invoice | null; preview_error: string | null } | null>(null);
   const [why, setWhy] = useState<any>(null);
   const [waiting, setWaiting] = useState(false);
@@ -334,6 +346,13 @@ export function BillingPage({ state, run, go }: { state: any; run: Run; go: (p: 
 
   const load = async () => setBilling(await api("/api/billing"));
   const explain = async (scope: string) => { try { setWhy(await api(`/api/invoice/explain?scope=${scope}`)); } catch { /* optional */ } };
+
+  // While an invoice waits for the cardholder to approve it in Stripe, watch for the invoice.paid webhook.
+  useEffect(() => {
+    if (invoice?.status !== "open") return;
+    const t = setInterval(refresh, 3000);
+    return () => clearInterval(t);
+  }, [invoice?.status, refresh]);
 
   const matches = !!billing?.preview && Math.round(billing.preview.total_cents) === Math.round(billing.ledger.total_cents);
 
@@ -400,7 +419,18 @@ export function BillingPage({ state, run, go }: { state: any; run: Run; go: (p: 
 
       {invoice && (
         <div className="card">
-          <h3>Invoice {invoice.status === "paid" && <span className="status ok">paid</span>}</h3>
+          <h3>Invoice {invoice.status === "paid" && <span className="status ok">paid</span>}{invoice.status === "open" && <span className="status warn">waiting for approval</span>}</h3>
+          {invoice.status === "open" && (
+            <div className="notice">
+              <p>
+                The card needs the cardholder to approve this payment (an Indian bank rule for recurring charges).
+                Approve it in Stripe; this page updates by itself when Stripe confirms.
+              </p>
+              {invoice.hosted_invoice_url && (
+                <a className="btn" href={invoice.hosted_invoice_url} target="_blank" rel="noreferrer">Approve payment in Stripe</a>
+              )}
+            </div>
+          )}
           <p className="muted">
             Total {money(invoice.total_cents)}
             {invoice.amount_paid_cents != null && <> · paid {money(invoice.amount_paid_cents)}</>}

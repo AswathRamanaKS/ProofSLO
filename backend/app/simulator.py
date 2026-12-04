@@ -42,7 +42,8 @@ def history(n=600, seed=7):
     return out
 
 
-def generate_batch(n, buyer_delay_ms=0, provider_delay_ms=0, anomalies=True, seed=None, start_ms=None):
+def generate_batch(n, buyer_delay_ms=0, provider_delay_ms=0, anomalies=True, seed=None, start_ms=None,
+                   bad_output_rate=0.0):
     """Return (batch_id, provider_records, buyer_records, probe_samples)."""
     rng = random.Random(seed)
     batch_id = "b_" + uuid.uuid4().hex[:8]
@@ -56,6 +57,10 @@ def generate_batch(n, buyer_delay_ms=0, provider_delay_ms=0, anomalies=True, see
         cached = rng.random() < 0.3
         sent = now + i * 400
         rate_limited = anomalies and rng.random() < 0.02
+        # Correctness: some answers come back empty or cut off. Extra random draws happen only when asked,
+        # so seeded batches without bad answers stay identical.
+        bad = bad_output_rate > 0 and rng.random() < bad_output_rate
+        mismatch = bad_output_rate > 0 and not bad and rng.random() < 0.02  # only the buyer's check fails
 
         attempts = [1]
         if anomalies and rng.random() < 0.04:
@@ -67,10 +72,11 @@ def generate_batch(n, buyer_delay_ms=0, provider_delay_ms=0, anomalies=True, see
             received = sent + network_ms // 2
             prow = {"request_id": rid, "attempt": attempt, "received_ms": received,
                     "first_token_ms": received + ttft, "model": model, "prompt_tokens": tokens,
-                    "cached": int(cached), "rate_limited": int(rate_limited), "batch_id": batch_id}
+                    "cached": int(cached), "rate_limited": int(rate_limited), "batch_id": batch_id,
+                    "output_ok": 0 if bad else 1}
             brow = {"request_id": rid, "attempt": attempt, "sent_ms": sent,
                     "first_token_ms": received + ttft + network_ms - network_ms // 2,
-                    "batch_id": batch_id}
+                    "batch_id": batch_id, "output_ok": 0 if (bad or mismatch) else 1}
 
             missing_buyer = anomalies and rng.random() < 0.02
             missing_provider = anomalies and rng.random() < 0.01

@@ -83,28 +83,35 @@ def _probe(request_id, delay_ms):
                (started, "live-probe:" + request_id, ttft, "live"))
 
 
-def provider_stream(request_id, prompt, provider_delay_ms=0):
+def provider_stream(request_id, prompt, provider_delay_ms=0, break_output=False):
     """The provider side. Streams the answer and logs its own timestamps."""
     received = now_ms()
     threading.Thread(target=_probe, args=(request_id, provider_delay_ms), daemon=True).start()
 
     time.sleep(provider_delay_ms / 1000)  # demo switch: a slow provider
     first_token = None
+    failed = False
+    sent_chunks = 0
     try:
         for chunk in stream_tokens(prompt):
             if first_token is None:
                 first_token = now_ms()
             yield chunk
+            sent_chunks += 1
+            if break_output and sent_chunks >= 4:
+                break  # demo switch: the answer is cut off part-way
     except Exception as exc:
+        failed = True
         yield f"\n[model error: {exc.__class__.__name__}]"
     finally:
         db.execute(
             "INSERT INTO provider_records (request_id, attempt, received_ms, first_token_ms, model, prompt_tokens, "
-            "cached, rate_limited, batch_id) VALUES (?,?,?,?,?,?,?,?,?)",
-            (request_id, 1, received, first_token, model_name(), max(1, len(prompt) // 4), 0, 0, "live"))
+            "cached, rate_limited, batch_id, output_ok) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (request_id, 1, received, first_token, model_name(), max(1, len(prompt) // 4), 0, 0, "live",
+             int(first_token is not None and not failed and not break_output)))
 
 
-def buyer_report(terms, request_id, sent_ms, first_token_ms):
+def buyer_report(terms, request_id, sent_ms, first_token_ms, output_ok=True):
     """The buyer SDK's report. Matches it with the provider's log and the probe, then decides."""
     prov = None
     for _ in range(40):  # the provider log is written when its stream closes
@@ -130,7 +137,8 @@ def buyer_report(terms, request_id, sent_ms, first_token_ms):
     expected = baseline.expected_ms(terms["baseline"], prov["model"], prov["prompt_tokens"], False)
     thresholds = baseline.lane_thresholds(terms["rules"], terms["baseline"], prov["model"], prov["prompt_tokens"], False)
     decision, delivered, billed, reason = rules_mod.decide(
-        terms["rules"], thresholds, purchased, provider_ttft, buyer_ttft, probe_ttft, prov["received_ms"], False)
+        terms["rules"], thresholds, purchased, provider_ttft, buyer_ttft, probe_ttft, prov["received_ms"], False,
+        provider_output_ok=bool(1 if prov.get("output_ok") is None else prov["output_ok"]), buyer_output_ok=bool(output_ok))
 
     row = {
         "request_id": request_id, "attempt": 1, "batch_id": "live", "model": prov["model"],

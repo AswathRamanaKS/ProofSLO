@@ -79,6 +79,10 @@ def handle_stripe_event(event: dict):
             db.execute("UPDATE buyers SET status='payment_failed' WHERE stripe_customer_id=?", (obj.get("customer"),))
         if etype == "invoice.paid":
             db.execute("UPDATE buyers SET status='active' WHERE stripe_customer_id=?", (obj.get("customer"),))
+            last = db.get_setting("last_invoice")
+            if last and last.get("id") == obj.get("id"):
+                last.update({"status": "paid", "amount_paid_cents": obj.get("amount_paid"), "requires_action": False})
+                db.set_setting("last_invoice", last)
     elif etype == "credit_note.created":
         summary = f"Credit note {obj.get('id')} for {obj.get('amount')} on {obj.get('invoice')}"
     elif etype == "customer.subscription.deleted":
@@ -92,19 +96,20 @@ def handle_stripe_event(event: dict):
 # ------------------------------------------------------------------ traffic + decisions
 
 
-def run_batch(n=60, buyer_delay_ms=0, provider_delay_ms=0, seed=None):
+def run_batch(n=60, buyer_delay_ms=0, provider_delay_ms=0, seed=None, bad_output_rate=0.0):
     terms = current_terms()
     if not terms:
         raise ValueError("Lock the contract terms first.")
     buyer = current_buyer()
     purchased = terms["rules"]["purchased_lane"]
 
-    batch_id, prov, buy, probes = simulator.generate_batch(n, buyer_delay_ms, provider_delay_ms, seed=seed)
+    batch_id, prov, buy, probes = simulator.generate_batch(n, buyer_delay_ms, provider_delay_ms, seed=seed,
+                                                                 bad_output_rate=bad_output_rate)
     db.execute_many(
-        "INSERT INTO provider_records (request_id, attempt, received_ms, first_token_ms, model, prompt_tokens, cached, rate_limited, batch_id) "
-        "VALUES (:request_id,:attempt,:received_ms,:first_token_ms,:model,:prompt_tokens,:cached,:rate_limited,:batch_id)", prov)
-    db.execute_many("INSERT INTO buyer_records (request_id, attempt, sent_ms, first_token_ms, batch_id) "
-                    "VALUES (:request_id,:attempt,:sent_ms,:first_token_ms,:batch_id)", buy)
+        "INSERT INTO provider_records (request_id, attempt, received_ms, first_token_ms, model, prompt_tokens, cached, rate_limited, batch_id, output_ok) "
+        "VALUES (:request_id,:attempt,:received_ms,:first_token_ms,:model,:prompt_tokens,:cached,:rate_limited,:batch_id,:output_ok)", prov)
+    db.execute_many("INSERT INTO buyer_records (request_id, attempt, sent_ms, first_token_ms, batch_id, output_ok) "
+                    "VALUES (:request_id,:attempt,:sent_ms,:first_token_ms,:batch_id,:output_ok)", buy)
     db.execute_many("INSERT INTO probe_samples (ts_ms, region, ttft_ms, batch_id) VALUES (:ts_ms,:region,:ttft_ms,:batch_id)", probes)
 
     matched, flags, summary = reconcile.reconcile(prov, buy)
@@ -120,7 +125,8 @@ def run_batch(n=60, buyer_delay_ms=0, provider_delay_ms=0, seed=None):
         thresholds = baseline.lane_thresholds(terms["rules"], terms["baseline"], p["model"], p["prompt_tokens"], p["cached"])
         decision, delivered, billed, reason = rules_mod.decide(
             terms["rules"], thresholds, purchased, provider_ttft, buyer_ttft, probe_ttft,
-            p["received_ms"], bool(p["rate_limited"]))
+            p["received_ms"], bool(p["rate_limited"]),
+            provider_output_ok=bool(p.get("output_ok", 1)), buyer_output_ok=bool(b.get("output_ok", 1)))
         rows.append({
             "request_id": p["request_id"], "attempt": p["attempt"], "batch_id": batch_id,
             "model": p["model"], "prompt_tokens": p["prompt_tokens"], "cached": p["cached"],
@@ -155,7 +161,7 @@ def _require_active_buyer():
 def settle():
     """Send verified, not-yet-billed usage to Stripe: one meter event per lane."""
     buyer = _require_active_buyer()
-    pending = db.rows("SELECT billed_lane, COUNT(*) AS n FROM decisions WHERE settlement_id IS NULL GROUP BY billed_lane")
+    pending = db.rows("SELECT billed_lane, COUNT(*) AS n FROM decisions WHERE settlement_id IS NULL AND billed_lane != 'none' GROUP BY billed_lane")
     lane_counts = {r["billed_lane"]: r["n"] for r in pending}
     if not lane_counts:
         return {"settlement_id": None, "lane_counts": {}, "message": "Nothing new to settle."}
@@ -170,7 +176,7 @@ def settle():
 def ledger():
     """What ProofSLO expects the open invoice to contain (settled, not yet invoiced)."""
     cat = catalog()
-    rows = db.rows("SELECT billed_lane, COUNT(*) AS n FROM decisions WHERE settlement_id IS NOT NULL AND invoice_id IS NULL "
+    rows = db.rows("SELECT billed_lane, COUNT(*) AS n FROM decisions WHERE settlement_id IS NOT NULL AND invoice_id IS NULL AND billed_lane != 'none' "
                    "GROUP BY billed_lane")
     lines = [{"lane": r["billed_lane"], "quantity": r["n"],
               "amount_cents": round(r["n"] * cat.get(r["billed_lane"], {}).get("cents", 0), 2)} for r in rows]
@@ -200,8 +206,11 @@ def _wait_for_stripe_usage(subscription_id, expected_cents, timeout_s=120):
 
 def finalize():
     buyer = _require_active_buyer()
-    _wait_for_stripe_usage(buyer["stripe_subscription_id"], ledger()["total_cents"])
-    invoice = stripe_client.finalize_and_charge(buyer["stripe_subscription_id"])
+    sub_id = buyer["stripe_subscription_id"]
+    invoice = stripe_client.open_invoice(sub_id)  # already invoiced and waiting for approval: adopt it
+    if invoice is None:
+        _wait_for_stripe_usage(sub_id, ledger()["total_cents"])
+        invoice = stripe_client.finalize_and_charge(sub_id)
     db.execute("UPDATE decisions SET invoice_id=? WHERE settlement_id IS NOT NULL AND invoice_id IS NULL", (invoice["id"],))
     db.set_setting("last_invoice", invoice)
     return invoice

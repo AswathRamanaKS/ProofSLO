@@ -100,8 +100,22 @@ class SandboxStripe:
         inv = stripe.Invoice.create_preview(subscription=subscription_id)
         return _summarise_invoice(inv)
 
+    def open_invoice(self, subscription_id):
+        """An invoice already finalized and waiting for the cardholder, if there is one."""
+        waiting = stripe.Invoice.list(subscription=subscription_id, status="open", limit=1).data
+        return _with_action(waiting[0]) if waiting else None
+
     def finalize_and_charge(self, subscription_id):
-        """Close the current period now, finalize its invoice and charge the saved card."""
+        """Close the current period now, finalize its invoice and charge the saved card.
+
+        Indian cards need the cardholder to approve recurring charges (RBI e-mandate rules). When Stripe
+        says so, the invoice stays open and the customer approves it on Stripe's hosted invoice page;
+        the invoice.paid webhook then marks it paid here."""
+        # A previous attempt may already have produced an open invoice that is waiting for approval.
+        waiting = stripe.Invoice.list(subscription=subscription_id, status="open", limit=1).data
+        if waiting:
+            return _with_action(waiting[0])
+
         # Pinned: with the newest API version this anchor reset is rejected ("Invalid object").
         sub = stripe.Subscription.modify(subscription_id, billing_cycle_anchor="now", proration_behavior="none",
                                          stripe_version="2025-03-31.basil")
@@ -117,8 +131,13 @@ class SandboxStripe:
         if invoice.status == "draft":
             invoice = stripe.Invoice.finalize_invoice(invoice.id)
         if invoice.status == "open" and invoice.amount_due > 0:
-            invoice = stripe.Invoice.pay(invoice.id)
-        return _summarise_invoice(invoice)
+            try:
+                invoice = stripe.Invoice.pay(invoice.id)
+            except stripe.StripeError as exc:
+                if "additional action" not in str(exc):
+                    raise
+                invoice = stripe.Invoice.retrieve(invoice.id)  # stays open: the cardholder approves it in Stripe
+        return _with_action(invoice)
 
     def credit_note(self, invoice_id, amount_cents, description):
         invoice = stripe.Invoice.retrieve(invoice_id)
@@ -144,6 +163,12 @@ def _get(obj, *path):
             return None
         obj = obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
     return obj
+
+
+def _with_action(invoice):
+    summary = _summarise_invoice(invoice)
+    summary["requires_action"] = summary["status"] == "open" and (summary["amount_due_cents"] or 0) > 0
+    return summary
 
 
 def _summarise_invoice(inv):
@@ -224,6 +249,9 @@ class MockStripe:
 
     def invoice_preview(self, subscription_id):
         return self._invoice_from_usage(self._state()["usage"], "draft")
+
+    def open_invoice(self, subscription_id):
+        return None
 
     def finalize_and_charge(self, subscription_id):
         s = self._state()

@@ -1,6 +1,6 @@
 # ProofSLO
 
-**Bill every AI request at the speed it actually delivered.**
+**Pay for what your AI actually delivered.**
 
 An AI inference API can answer with HTTP 200 and still take seconds to send its first token. Most SLAs only promise uptime. ProofSLO lets an AI provider sell speed lanes (Fast, Standard, Slow) and bills each request in the lane it really delivered, verified from three sources, through Stripe.
 
@@ -87,8 +87,15 @@ backend/sample_contracts/  sample speed addendum
 frontend/src/App.tsx       the dashboard
 ```
 
+## Correctness check
+
+Speed is the first promise ProofSLO proves; the pipeline traces any call (what went in, what came out, the timings) and checks mechanical promises. Today: an **empty or cut-off answer is not billed**, but only when the buyer's own check and the provider's log both say it failed. One side alone is a dispute, billed normally (same trust rule as speed). Try the *Broken answers* scenario on the Traffic page, or tick *Cut the answer off* on the live request.
+
+Subjective quality ("was the answer good?") is deliberately not decided by AI: it can raise a flag for review, but code decides the money.
+
 ## Known limits
 
+- Indian cards need the cardholder to approve recurring charges. If Stripe asks for approval, *Charge invoice* leaves the invoice open and shows an *Approve payment in Stripe* button; the `invoice.paid` webhook then updates the app.
 - Currency is INR in the sample contract: a Stripe account registered in India cannot take USD from non-Indian customers, even in test mode. Pay Checkout with the Indian test card `4000 0035 6000 0008` and complete the 3DS prompt. Other currencies work if the account can accept them.
 - Stripe processes meter events asynchronously (can take a minute or more); *Finalize* waits until Stripe's preview matches the ledger before closing the invoice.
 
