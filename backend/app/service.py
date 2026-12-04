@@ -1,0 +1,228 @@
+"""The ProofSLO flow, step by step. The API in main.py calls these functions."""
+import hashlib
+import json
+import uuid
+from datetime import datetime, timezone
+
+from . import baseline, db, reconcile, rules as rules_mod, simulator
+from .contract_ai import Rules, check_quotes
+from .stripe_billing import catalog, client as stripe_client
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# ------------------------------------------------------------------ terms
+
+
+def current_terms():
+    row = db.one("SELECT * FROM terms ORDER BY id DESC LIMIT 1")
+    if not row:
+        return None
+    return {"id": row["id"], "rules": json.loads(row["rules_json"]),
+            "baseline": json.loads(row["baseline_json"]), "terms_hash": row["terms_hash"],
+            "locked_at": row["locked_at"], "contract_text": row["contract_text"]}
+
+
+def lock_terms(contract_text: str, rules_dict: dict):
+    """A person has reviewed the AI's rules. Check them again, fit the baseline, lock everything."""
+    rules = Rules(**rules_dict)
+    problems = check_quotes(rules, contract_text)
+    if problems:
+        raise ValueError("Cannot lock: " + "; ".join(problems))
+
+    history = simulator.history()  # stands in for the provider's last 30 days of logs
+    params = baseline.fit(history)
+    locked = {"contract_text": contract_text, "rules": rules.model_dump(), "baseline": params}
+    terms_hash = hashlib.sha256(json.dumps(locked, sort_keys=True).encode()).hexdigest()
+
+    db.execute("INSERT INTO terms (contract_text, rules_json, baseline_json, terms_hash, locked_at) VALUES (?,?,?,?,?)",
+               (contract_text, json.dumps(locked["rules"]), json.dumps(params), terms_hash, now_iso()))
+    stripe_client.ensure_catalog(locked["rules"], terms_hash)
+    return current_terms()
+
+
+# ------------------------------------------------------------------ buyer + checkout
+
+
+def current_buyer():
+    return db.one("SELECT * FROM buyers ORDER BY id DESC LIMIT 1")
+
+
+def start_checkout(email: str):
+    terms = current_terms()
+    if not terms:
+        raise ValueError("Lock the contract terms first.")
+    buyer_id = db.execute("INSERT INTO buyers (email, requested_lane, status) VALUES (?,?,?)",
+                          (email, terms["rules"]["purchased_lane"], "checkout_started"))
+    return stripe_client.create_checkout(buyer_id, email)
+
+
+def handle_stripe_event(event: dict):
+    """Webhook handler. Each event is processed once, even if Stripe sends it again."""
+    event_id, etype = event["id"], event["type"]
+    if db.one("SELECT id FROM stripe_events WHERE id = ?", (event_id,)):
+        return "duplicate"
+    obj = event["data"]["object"]
+    summary = etype
+
+    if etype == "checkout.session.completed":
+        buyer_id = int(obj.get("client_reference_id") or 0)
+        db.execute("UPDATE buyers SET stripe_customer_id=?, stripe_subscription_id=?, status='active' WHERE id=?",
+                   (obj.get("customer"), obj.get("subscription"), buyer_id))
+        summary = f"Buyer subscribed (customer {obj.get('customer')})"
+    elif etype in ("invoice.finalized", "invoice.paid", "invoice.payment_failed", "invoice.created"):
+        summary = f"{etype}: {obj.get('id')} total {obj.get('total')} {obj.get('currency')}"
+        if etype == "invoice.payment_failed":
+            db.execute("UPDATE buyers SET status='payment_failed' WHERE stripe_customer_id=?", (obj.get("customer"),))
+        if etype == "invoice.paid":
+            db.execute("UPDATE buyers SET status='active' WHERE stripe_customer_id=?", (obj.get("customer"),))
+    elif etype == "credit_note.created":
+        summary = f"Credit note {obj.get('id')} for {obj.get('amount')} on {obj.get('invoice')}"
+    elif etype == "customer.subscription.deleted":
+        db.execute("UPDATE buyers SET status='cancelled' WHERE stripe_subscription_id=?", (obj.get("id"),))
+
+    db.execute("INSERT INTO stripe_events (id, type, received_at, summary) VALUES (?,?,?,?)",
+               (event_id, etype, now_iso(), summary))
+    return "ok"
+
+
+# ------------------------------------------------------------------ traffic + decisions
+
+
+def run_batch(n=60, buyer_delay_ms=0, provider_delay_ms=0, seed=None):
+    terms = current_terms()
+    if not terms:
+        raise ValueError("Lock the contract terms first.")
+    buyer = current_buyer()
+    purchased = terms["rules"]["purchased_lane"]
+
+    batch_id, prov, buy, probes = simulator.generate_batch(n, buyer_delay_ms, provider_delay_ms, seed=seed)
+    db.execute_many(
+        "INSERT INTO provider_records (request_id, attempt, received_ms, first_token_ms, model, prompt_tokens, cached, rate_limited, batch_id) "
+        "VALUES (:request_id,:attempt,:received_ms,:first_token_ms,:model,:prompt_tokens,:cached,:rate_limited,:batch_id)", prov)
+    db.execute_many("INSERT INTO buyer_records (request_id, attempt, sent_ms, first_token_ms, batch_id) "
+                    "VALUES (:request_id,:attempt,:sent_ms,:first_token_ms,:batch_id)", buy)
+    db.execute_many("INSERT INTO probe_samples (ts_ms, region, ttft_ms, batch_id) VALUES (:ts_ms,:region,:ttft_ms,:batch_id)", probes)
+
+    matched, flags, summary = reconcile.reconcile(prov, buy)
+    summary["flags"] = flags[:50]
+    db.execute("INSERT OR REPLACE INTO reconciliation (batch_id, summary_json) VALUES (?,?)", (batch_id, json.dumps(summary)))
+
+    rows = []
+    for p, b in matched:
+        provider_ttft = p["first_token_ms"] - p["received_ms"]
+        buyer_ttft = b["first_token_ms"] - b["sent_ms"]
+        probe_ttft = simulator.probe_near(probes, p["received_ms"])
+        expected = baseline.expected_ms(terms["baseline"], p["model"], p["prompt_tokens"], p["cached"])
+        thresholds = baseline.lane_thresholds(terms["rules"], terms["baseline"], p["model"], p["prompt_tokens"], p["cached"])
+        decision, delivered, billed, reason = rules_mod.decide(
+            terms["rules"], thresholds, purchased, provider_ttft, buyer_ttft, probe_ttft,
+            p["received_ms"], bool(p["rate_limited"]))
+        rows.append({
+            "request_id": p["request_id"], "attempt": p["attempt"], "batch_id": batch_id,
+            "model": p["model"], "prompt_tokens": p["prompt_tokens"], "cached": p["cached"],
+            "expected_ms": expected, "provider_ttft": provider_ttft, "buyer_ttft": buyer_ttft,
+            "probe_ttft": probe_ttft, "network_ms": buyer_ttft - provider_ttft,
+            "requested_lane": purchased, "delivered_lane": delivered, "billed_lane": billed,
+            "decision": decision, "reason": reason,
+        })
+    db.execute_many(
+        "INSERT OR REPLACE INTO decisions (request_id, attempt, batch_id, model, prompt_tokens, cached, expected_ms, "
+        "provider_ttft, buyer_ttft, probe_ttft, network_ms, requested_lane, delivered_lane, billed_lane, decision, reason) "
+        "VALUES (:request_id,:attempt,:batch_id,:model,:prompt_tokens,:cached,:expected_ms,:provider_ttft,:buyer_ttft,"
+        ":probe_ttft,:network_ms,:requested_lane,:delivered_lane,:billed_lane,:decision,:reason)", rows)
+
+    counts = {}
+    for r in rows:
+        counts[r["decision"]] = counts.get(r["decision"], 0) + 1
+    return {"batch_id": batch_id, "reconciliation": summary, "decision_counts": counts,
+            "buyer_active": bool(buyer and buyer["status"] == "active")}
+
+
+# ------------------------------------------------------------------ billing
+
+
+def _require_active_buyer():
+    buyer = current_buyer()
+    if not buyer or not buyer["stripe_subscription_id"]:
+        raise ValueError("The buyer has not subscribed through Checkout yet.")
+    return buyer
+
+
+def settle():
+    """Send verified, not-yet-billed usage to Stripe: one meter event per lane."""
+    buyer = _require_active_buyer()
+    pending = db.rows("SELECT billed_lane, COUNT(*) AS n FROM decisions WHERE settlement_id IS NULL GROUP BY billed_lane")
+    lane_counts = {r["billed_lane"]: r["n"] for r in pending}
+    if not lane_counts:
+        return {"settlement_id": None, "lane_counts": {}, "message": "Nothing new to settle."}
+    settlement_id = "set_" + uuid.uuid4().hex[:10]
+    stripe_client.record_usage(settlement_id, lane_counts, buyer["stripe_customer_id"])
+    db.execute("UPDATE decisions SET settlement_id=? WHERE settlement_id IS NULL", (settlement_id,))
+    db.execute("INSERT INTO settlements (id, created_at, lane_counts_json) VALUES (?,?,?)",
+               (settlement_id, now_iso(), json.dumps(lane_counts)))
+    return {"settlement_id": settlement_id, "lane_counts": lane_counts}
+
+
+def ledger():
+    """What ProofSLO expects the open invoice to contain (settled, not yet invoiced)."""
+    cat = catalog()
+    rows = db.rows("SELECT billed_lane, COUNT(*) AS n FROM decisions WHERE settlement_id IS NOT NULL AND invoice_id IS NULL "
+                   "GROUP BY billed_lane")
+    lines = [{"lane": r["billed_lane"], "quantity": r["n"],
+              "amount_cents": round(r["n"] * cat.get(r["billed_lane"], {}).get("cents", 0), 2)} for r in rows]
+    return {"lines": lines, "total_cents": round(sum(l["amount_cents"] for l in lines), 2)}
+
+
+def invoice_preview():
+    buyer = _require_active_buyer()
+    return stripe_client.invoice_preview(buyer["stripe_subscription_id"])
+
+
+def finalize():
+    buyer = _require_active_buyer()
+    invoice = stripe_client.finalize_and_charge(buyer["stripe_subscription_id"])
+    db.execute("UPDATE decisions SET invoice_id=? WHERE settlement_id IS NOT NULL AND invoice_id IS NULL", (invoice["id"],))
+    db.set_setting("last_invoice", invoice)
+    return invoice
+
+
+def late_correction():
+    """Late buyer-SDK and probe data arrive for a request on the final invoice. The same fixed
+    rules run again; if the request should have been in a cheaper lane, a credit note settles it."""
+    invoice = db.get_setting("last_invoice")
+    if not invoice:
+        raise ValueError("Finalize an invoice first.")
+    terms = current_terms()
+    target = db.one("SELECT * FROM decisions WHERE invoice_id=? AND decision='on_time' ORDER BY request_id LIMIT 1",
+                    (invoice["id"],))
+    if not target:
+        raise ValueError("No on-time request on the last invoice to correct.")
+
+    # The corrected logs: the provider's late-flushed log shows a 4.2 s first token,
+    # confirmed by the buyer SDK and a probe that ran at the same moment.
+    provider_ttft = target["expected_ms"] + 4200
+    buyer_ttft = provider_ttft + 90
+    probe_ttft = 4400
+    thresholds = baseline.lane_thresholds(terms["rules"], terms["baseline"], target["model"],
+                                          target["prompt_tokens"], target["cached"])
+    decision, delivered, billed, reason = rules_mod.decide(
+        terms["rules"], thresholds, target["requested_lane"], provider_ttft, buyer_ttft, probe_ttft, None, False)
+
+    cat = catalog()
+    diff = cat[target["billed_lane"]]["cents"] - cat[billed]["cents"]
+    if diff <= 0:
+        return {"message": "Rules confirm the original lane; no correction needed.", "decision": decision}
+
+    description = f"Speed settlement for {target['request_id']}: {target['billed_lane']} → {billed} (verified late)"
+    note = stripe_client.credit_note(invoice["id"], diff, description)
+    db.execute("UPDATE decisions SET provider_ttft=?, buyer_ttft=?, probe_ttft=?, network_ms=?, delivered_lane=?, "
+               "billed_lane=?, decision=?, reason=? WHERE request_id=?",
+               (provider_ttft, buyer_ttft, probe_ttft, buyer_ttft - provider_ttft, delivered, billed, decision,
+                "Late correction: " + reason, target["request_id"]))
+    db.execute("INSERT INTO corrections (request_id, invoice_id, credit_note_id, amount_cents, reason, created_at) "
+               "VALUES (?,?,?,?,?,?)", (target["request_id"], invoice["id"], note["id"], diff, reason, now_iso()))
+    return {"request_id": target["request_id"], "from_lane": target["billed_lane"], "to_lane": billed,
+            "amount_cents": diff, "credit_note": note, "reason": reason}

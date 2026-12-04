@@ -1,0 +1,110 @@
+import os
+import tempfile
+
+os.environ["STRIPE_SECRET_KEY"] = ""
+os.environ["ANTHROPIC_API_KEY"] = ""
+os.environ["OPENAI_API_KEY"] = ""
+os.environ["DB_PATH"] = os.path.join(tempfile.mkdtemp(), "test.db")
+
+from pathlib import Path  # noqa: E402
+
+from app import baseline, reconcile, rules, simulator  # noqa: E402
+from app.contract_ai import extract_rules  # noqa: E402
+
+CONTRACT = (Path(__file__).parent.parent / "sample_contracts" / "nimbus_inference_msa.md").read_text()
+
+
+def locked_rules():
+    r, problems = extract_rules(CONTRACT)
+    assert problems == []
+    return r.model_dump()
+
+
+def test_contract_extraction_quotes_every_value():
+    r = locked_rules()
+    assert [l["name"] for l in r["lanes"]] == ["fast", "standard", "slow"]
+    assert [l["max_ttft_ms"] for l in r["lanes"]] == [1000, 3000, None]
+    assert r["purchased_lane"] == "fast"
+    assert r["reference_prompt_tokens"] == 2000
+    assert r["maintenance_windows"][0]["day"] == "sunday"
+
+
+def test_made_up_quote_is_rejected():
+    from app.contract_ai import Rules, check_quotes
+    r = Rules(**locked_rules())
+    r.lanes[0].quote = "Fast lane: TTFT of 200 milliseconds or less."
+    assert any("not found" in p for p in check_quotes(r, CONTRACT))
+
+
+def test_baseline_learns_prompt_size():
+    params = baseline.fit(simulator.history())
+    short = baseline.expected_ms(params, "nimbus-large", 500, False)
+    long = baseline.expected_ms(params, "nimbus-large", 40000, False)
+    assert long > short * 3
+
+
+def test_long_prompt_gets_a_longer_limit():
+    r = locked_rules()
+    params = baseline.fit(simulator.history())
+    short = dict(baseline.lane_thresholds(r, params, "nimbus-small", 500, False))
+    long = dict(baseline.lane_thresholds(r, params, "nimbus-small", 30000, False))
+    assert short["fast"] == 1000          # never tighter than the contract
+    assert long["fast"] > 1000
+
+
+def decide(provider, buyer, probe, rate_limited=False):
+    r = locked_rules()
+    thresholds = [("fast", 1000), ("standard", 3000), ("slow", None)]
+    return rules.decide(r, thresholds, "fast", provider, buyer, probe, 1_700_000_000_000, rate_limited)
+
+
+def test_rules():
+    assert decide(600, 700, 650)[0] == "on_time"
+    assert decide(600, 2500, 650)[0] == "buyer_network"               # only the buyer saw it slow
+    d = decide(2000, 2100, 2050)
+    assert d[0] == "provider_slow" and d[2] == "standard"             # all agree: repriced
+    assert decide(2000, 2100, 600)[0] == "disputed"                   # probes disagree
+    assert decide(2000, None, 2000)[0] == "disputed"                  # missing source
+    assert decide(2000, 1500, 2000)[0] == "disputed"                  # clocks disagree
+    assert decide(5000, 5100, 5000, rate_limited=True)[2] == "fast"   # exclusion
+    assert decide(5000, 5100, 5000)[2] == "slow"
+
+
+def test_reconcile_flags():
+    p = [{"request_id": "a", "attempt": 1}, {"request_id": "a", "attempt": 1},   # duplicate
+         {"request_id": "b", "attempt": 1}, {"request_id": "b", "attempt": 2},   # retry
+         {"request_id": "c", "attempt": 1}]                                       # missing on buyer
+    b = [{"request_id": "a", "attempt": 1}, {"request_id": "b", "attempt": 1},
+         {"request_id": "b", "attempt": 2}, {"request_id": "d", "attempt": 1}]   # missing on provider
+    matched, flags, summary = reconcile.reconcile(p, b)
+    assert sorted(x[0]["request_id"] for x in matched) == ["a", "b"]
+    assert summary["by_flag"] == {"duplicate": 1, "retry_superseded": 1, "missing_on_buyer": 1, "missing_on_provider": 1}
+
+
+def test_full_flow_in_mock_mode():
+    from app import db, service
+    db.init()
+    db.reset_demo_data()
+    service.lock_terms(CONTRACT, locked_rules())
+    url = service.start_checkout("buyer@example.com")
+    from app.stripe_billing import client
+    session_id = url.split("mock_checkout=")[1]
+    service.handle_stripe_event(client.complete_checkout(session_id))
+    assert service.current_buyer()["status"] == "active"
+
+    normal = service.run_batch(80, seed=1)
+    assert normal["decision_counts"].get("provider_slow", 0) == 0
+    slow_buyer = service.run_batch(40, buyer_delay_ms=2500, seed=2)
+    assert slow_buyer["decision_counts"].get("buyer_network", 0) > 30
+    slow_provider = service.run_batch(40, provider_delay_ms=2500, seed=3)
+    assert slow_provider["decision_counts"].get("provider_slow", 0) > 30
+
+    settled = service.settle()
+    assert settled["lane_counts"]["standard"] > 0
+    assert service.settle()["settlement_id"] is None                    # nothing settled twice
+    assert service.invoice_preview()["total_cents"] == round(service.ledger()["total_cents"])
+
+    invoice = service.finalize()
+    assert invoice["status"] == "paid"
+    correction = service.late_correction()
+    assert correction["amount_cents"] > 0 and correction["credit_note"]["id"]

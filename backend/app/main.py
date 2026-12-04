@@ -1,0 +1,200 @@
+"""ProofSLO API. Run with: uvicorn app.main:app --reload --port 8000"""
+import json
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import config, db, explain, service
+from .contract_ai import extract_rules
+from .stripe_billing import catalog, client as stripe_client
+
+app = FastAPI(title="ProofSLO")
+app.add_middleware(CORSMiddleware, allow_origins=[config.FRONTEND_URL], allow_methods=["*"], allow_headers=["*"])
+db.init()
+
+SAMPLE_CONTRACT = Path(__file__).resolve().parent.parent / "sample_contracts" / "nimbus_inference_msa.md"
+
+
+def fail(exc: Exception):
+    raise HTTPException(status_code=400, detail=str(exc))
+
+
+# ------------------------------------------------------------------ state
+
+
+@app.get("/api/state")
+def state():
+    buyer = service.current_buyer()
+    terms = service.current_terms()
+    return {
+        "stripe_mode": stripe_client.mode,
+        "llm": config.LLM_PROVIDER if config.llm_key() else None,
+        "terms": terms and {k: terms[k] for k in ("rules", "baseline", "terms_hash", "locked_at")},
+        "catalog": catalog(),
+        "buyer": buyer,
+        "last_invoice": db.get_setting("last_invoice"),
+        "events": db.rows("SELECT * FROM stripe_events ORDER BY received_at DESC LIMIT 20"),
+        "corrections": db.rows("SELECT * FROM corrections ORDER BY id DESC"),
+    }
+
+
+@app.post("/api/reset")
+def reset():
+    db.reset_demo_data()
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ 1. contract → rules (AI)
+
+
+@app.get("/api/contract/sample")
+def sample_contract():
+    return {"text": SAMPLE_CONTRACT.read_text()}
+
+
+class ContractIn(BaseModel):
+    text: str
+
+
+@app.post("/api/contract/extract")
+def contract_extract(body: ContractIn):
+    try:
+        rules, problems = extract_rules(body.text)
+    except Exception as exc:
+        fail(exc)
+    return {"rules": rules.model_dump(), "problems": problems}
+
+
+class LockIn(BaseModel):
+    text: str
+    rules: dict
+
+
+@app.post("/api/contract/lock")
+def contract_lock(body: LockIn):
+    try:
+        return service.lock_terms(body.text, body.rules)
+    except Exception as exc:
+        fail(exc)
+
+
+# ------------------------------------------------------------------ 2. buyer subscribes (Checkout)
+
+
+class CheckoutIn(BaseModel):
+    email: str = ""
+
+
+@app.post("/api/checkout")
+def checkout(body: CheckoutIn):
+    try:
+        return {"url": service.start_checkout(body.email)}
+    except Exception as exc:
+        fail(exc)
+
+
+@app.post("/api/mock/complete-checkout/{session_id}")
+def mock_complete_checkout(session_id: str):
+    """Mock mode only: pretend Stripe sent checkout.session.completed."""
+    if stripe_client.mode != "mock":
+        raise HTTPException(404)
+    return {"result": service.handle_stripe_event(stripe_client.complete_checkout(session_id))}
+
+
+@app.post("/api/stripe/webhook")
+async def stripe_webhook(request: Request):
+    payload = await request.body()
+    try:
+        event = stripe_client.parse_webhook(payload, request.headers.get("stripe-signature", ""))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid webhook: {exc}")
+    return {"result": service.handle_stripe_event(event.to_dict() if hasattr(event, "to_dict") else event)}
+
+
+# ------------------------------------------------------------------ 3. traffic → decisions
+
+
+class BatchIn(BaseModel):
+    n: int = 60
+    buyer_delay_ms: int = 0
+    provider_delay_ms: int = 0
+
+
+@app.post("/api/traffic")
+def traffic(body: BatchIn):
+    try:
+        return service.run_batch(max(1, min(body.n, 300)), body.buyer_delay_ms, body.provider_delay_ms)
+    except Exception as exc:
+        fail(exc)
+
+
+@app.get("/api/decisions")
+def decisions(batch_id: str | None = None, limit: int = 100):
+    if batch_id:
+        return db.rows("SELECT * FROM decisions WHERE batch_id=? ORDER BY request_id LIMIT ?", (batch_id, limit))
+    return db.rows("SELECT * FROM decisions ORDER BY rowid DESC LIMIT ?", (limit,))
+
+
+@app.get("/api/reconciliation/{batch_id}")
+def reconciliation(batch_id: str):
+    row = db.one("SELECT summary_json FROM reconciliation WHERE batch_id=?", (batch_id,))
+    if not row:
+        raise HTTPException(404)
+    return json.loads(row["summary_json"])
+
+
+@app.get("/api/explain/{batch_id}")
+def explain_batch(batch_id: str):
+    return explain.explain_batch(db.rows("SELECT * FROM decisions WHERE batch_id=?", (batch_id,)))
+
+
+# ------------------------------------------------------------------ 4. billing
+
+
+@app.post("/api/settle")
+def settle():
+    try:
+        return service.settle()
+    except Exception as exc:
+        fail(exc)
+
+
+@app.get("/api/billing")
+def billing():
+    result = {"ledger": service.ledger(), "preview": None, "preview_error": None}
+    try:
+        result["preview"] = service.invoice_preview()
+    except Exception as exc:
+        result["preview_error"] = str(exc)
+    return result
+
+
+@app.post("/api/finalize")
+def finalize():
+    try:
+        return service.finalize()
+    except Exception as exc:
+        fail(exc)
+
+
+@app.post("/api/late-correction")
+def late_correction():
+    try:
+        return service.late_correction()
+    except Exception as exc:
+        fail(exc)
+
+
+# ------------------------------------------------------------------ built frontend (optional)
+
+DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+if DIST.exists():
+    app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
+
+    @app.get("/")
+    def index():
+        return FileResponse(DIST / "index.html")
