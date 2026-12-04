@@ -64,9 +64,10 @@ Tests: `cd backend && python -m pytest -q`
 3. **Normal traffic.** *Send traffic*: everything on time. Point at a long-prompt request with a 3–4 s first token that still counts as Fast, because the baseline expected it.
 4. **Slow buyer network.** Set *Buyer network* to slow, send: "Buyer's network, no change". The bill does not move.
 5. **Slow provider.** Set *Provider* to very slow, send: requests repriced into slower lanes. Show ProofMeter's held-back duplicates/retries. Click *Explain this batch*.
-6. **Bill.** *Settle verified usage to Stripe*, then *Refresh invoice preview*: the ledger and Stripe's preview match, lane by lane.
-7. **Charge.** *Finalize & charge invoice*: the test card is charged; open it in Stripe.
-8. **Late correction.** *Late correction → credit note*: late logs prove one Fast request was slow, the same rules reprice it, and a credit note appears on the final invoice.
+6. **One real AI request (step 3b).** *Send a real request*: the backend streams a real model's answer as the provider, the browser times it as the buyer SDK, a probe hits the same model, and the rules decide the lane. Switch *Provider* to very slow and send again: repriced, with all three timings shown.
+7. **Bill.** *Settle verified usage to Stripe*, then *Refresh invoice preview*: the ledger and Stripe's preview match, lane by lane. Click *Explain the open bill*: AI tells the buyer why each lane was charged.
+8. **Charge.** *Finalize & charge invoice*: the test card is charged; open it in Stripe.
+9. **Late correction.** *Late correction → credit note*: late logs prove one Fast request was slow, the same rules reprice it, and a credit note appears on the final invoice.
 
 ## Project layout
 
@@ -78,7 +79,8 @@ backend/app/
   reconcile.py      ProofMeter record matching
   simulator.py      simulated provider, buyer and probe traffic
   stripe_billing.py Stripe calls (sandbox) and the offline mock
-  explain.py        AI: batch explanations
+  explain.py        AI: batch explanations and "Why was I charged this?"
+  live.py           one real AI request: provider proxy, probe, buyer report
   service.py        the flow, step by step
   main.py           FastAPI routes
 backend/sample_contracts/  sample speed addendum
@@ -87,7 +89,7 @@ frontend/src/App.tsx       the dashboard
 
 ## Known limits
 
-- Traffic, delays and probes are simulated; the Stripe side is real.
+- Batch traffic, delays and probes are simulated; step 3b sends one real model request (with an AI key set); the Stripe side is real.
 - Meter events are sent once per lane per settlement (not per request) to keep the demo fast; each request in the ledger records its settlement id.
 - *Finalize* resets the subscription's billing cycle to invoice usage immediately, which is a demo shortcut.
 - Meter event cancellation for corrections before finalization is not built yet.

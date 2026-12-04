@@ -95,6 +95,7 @@ export default function App() {
       <ContractStep state={state} run={run} />
       <BuyerStep state={state} run={run} refresh={refresh} />
       <TrafficStep state={state} run={run} />
+      <LiveStep state={state} />
       <BillingStep state={state} run={run} />
       <EventsPanel state={state} />
     </div>
@@ -118,6 +119,9 @@ function ContractStep({ state, run }: { state: any; run: any }) {
       <p className="hint">
         AI reads the signed speed addendum and extracts lanes, prices and exclusions. Every value must quote its
         clause; a quote that isn't in the contract blocks the lock. A person confirms, then the terms are hashed.
+      </p>
+      <p className="hint">
+        Try it live: change a number in the contract (say 1,000 → 800 milliseconds) or add a clause, then extract again.
       </p>
       <div className="two">
         <textarea value={text} onChange={(e) => setText(e.target.value)} rows={16} />
@@ -349,12 +353,105 @@ function TrafficStep({ state, run }: { state: any; run: any }) {
   );
 }
 
+// ------------------------------------------------------------------ 3b. one real AI request
+
+function LiveStep({ state }: { state: any }) {
+  const [prompt, setPrompt] = useState("In two sentences, why do interactive AI products care about time to first token?");
+  const [providerDelay, setProviderDelay] = useState(0);
+  const [answer, setAnswer] = useState("");
+  const [timing, setTiming] = useState<{ sent: number; first: number | null } | null>(null);
+  const [result, setResult] = useState<any>(null);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+
+  // The browser is the buyer SDK: it stamps when it sends and when the first token arrives.
+  const send = async () => {
+    setAnswer(""); setResult(null); setError(""); setStatus("Waiting for the first token…");
+    const requestId = `live_${Date.now().toString(36)}`;
+    const sent = Date.now();
+    let first: number | null = null;
+    try {
+      const res = await fetch("/api/live/request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ request_id: requestId, prompt, provider_delay_ms: providerDelay }),
+      });
+      if (!res.ok || !res.body) throw new Error((await res.json().catch(() => ({}))).detail || "Request failed");
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const text = decoder.decode(value, { stream: true });
+        if (first === null && text.trim()) {
+          first = Date.now();
+          setTiming({ sent, first });
+          setStatus("Streaming…");
+        }
+        setAnswer((a) => a + text);
+      }
+      setTiming({ sent, first });
+      setStatus("Checking with the provider log and the probe…");
+      setResult(await api("/api/live/report", { request_id: requestId, sent_ms: sent, first_token_ms: first }));
+      setStatus("");
+    } catch (e: any) {
+      setError(e.message);
+      setStatus("");
+    }
+  };
+
+  return (
+    <section>
+      <h2><span className="step">3b</span> One real AI request <span className="tag">live</span></h2>
+      <p className="hint">
+        {state.llm ? `Not simulated: the backend forwards this prompt to a real ${state.llm} model` : "No AI key set, so a simulated model answers here; with a key, the backend forwards this prompt to a real model"} as
+        the provider and logs its timestamps; this browser is the buyer SDK; a probe hits the same model at the same
+        moment. The same fixed rules decide the lane, and the request is billed with the rest at the next settlement.
+      </p>
+      <div className="row">
+        <input style={{ flex: 1, minWidth: 320 }} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+        <label>
+          Provider
+          <select value={providerDelay} onChange={(e) => setProviderDelay(+e.target.value)}>
+            <option value={0}>normal</option>
+            <option value={3500}>+3.5 s (very slow)</option>
+          </select>
+        </label>
+        <button disabled={!state.terms || !!status} onClick={send}>Send a real request</button>
+      </div>
+      {status && <div className="busy">{status}</div>}
+      {error && <div className="error">{error}</div>}
+      {answer && <div className="card answer">{answer}</div>}
+      {timing?.first && !result && <div className="muted">Buyer SDK saw the first token after {timing.first - timing.sent} ms.</div>}
+      {result && (
+        <div className="card">
+          <div className="row" style={{ margin: 0 }}>
+            <span className={`chip d-${result.decision}`}>{DECISION_LABEL[result.decision] ?? result.decision}</span>
+            <span>billed as <b>{result.billed_lane}</b></span>
+          </div>
+          <table>
+            <thead><tr><th>Source</th><th>Time to first token</th></tr></thead>
+            <tbody>
+              <tr><td>Provider server log</td><td>{result.provider_ttft ?? "missing"} ms</td></tr>
+              <tr><td>Buyer SDK (this browser)</td><td>{result.buyer_ttft ?? "missing"} ms</td></tr>
+              <tr><td>ProofSLO probe</td><td>{result.probe_ttft ?? "missing"} ms</td></tr>
+              <tr><td>Lane limits for this request</td><td>{Object.entries(result.lane_limits).map(([k, v]: any) => `${k} ≤ ${v ?? "∞"}`).join(" · ")}</td></tr>
+            </tbody>
+          </table>
+          <div className="muted">{result.reason}</div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 // ------------------------------------------------------------------ 4. billing
 
 function BillingStep({ state, run }: { state: any; run: any }) {
   const [billing, setBilling] = useState<{ ledger: any; preview: Invoice | null; preview_error: string | null } | null>(null);
   const [lastSettle, setLastSettle] = useState<any>(null);
   const [correction, setCorrection] = useState<any>(null);
+  const [why, setWhy] = useState<any>(null);
   const active = state.buyer?.status === "active";
   const invoice: Invoice | null = state.last_invoice;
 
@@ -415,6 +512,27 @@ function BillingStep({ state, run }: { state: any; run: any }) {
             {invoice.hosted_invoice_url && <> · <a href={invoice.hosted_invoice_url} target="_blank">open in Stripe</a></>}
           </div>
           <InvoiceTable lines={invoice.lines} total={invoice.total_cents} />
+        </div>
+      )}
+      {active && (
+        <div className="card">
+          <h3>Why was I charged this? <span className="tag">AI</span></h3>
+          <p className="hint">
+            The buyer's view: AI explains each lane on the {invoice ? "last invoice" : "open bill"} from the verified
+            decisions behind it. It explains only; the amounts come from the rules.
+          </p>
+          <button className="ghost" onClick={() => run("Explaining the invoice", async () => setWhy(await api(`/api/invoice/explain?scope=${invoice ? "last" : "open"}`)))}>
+            Explain {invoice ? "the last invoice" : "the open bill"}
+          </button>
+          {why && (
+            <>
+              {why.lines.length === 0 && <div className="muted">Nothing billed yet: settle usage first.</div>}
+              {why.lines.map((l: any) => (
+                <p key={l.lane}><b>{l.lane}:</b> {l.text}</p>
+              ))}
+              <div className="muted">by {why.by}</div>
+            </>
+          )}
         </div>
       )}
       {(correction || state.corrections?.length > 0) && (

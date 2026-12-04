@@ -108,3 +108,31 @@ def test_full_flow_in_mock_mode():
     assert invoice["status"] == "paid"
     correction = service.late_correction()
     assert correction["amount_cents"] > 0 and correction["credit_note"]["id"]
+
+
+def test_live_request_and_invoice_explanation():
+    from app import db, explain, live, service
+    from app.stripe_billing import catalog
+    db.init()
+    db.reset_demo_data()
+    terms = service.lock_terms(CONTRACT, locked_rules())
+
+    # Normal provider: simulated model answers in ~0.45 s -> on time, Fast
+    sent = live.now_ms()
+    chunks = list(live.provider_stream("live_a", "hello", 0))
+    assert "".join(chunks).strip()
+    first = sent + 470
+    fast = live.buyer_report(terms, "live_a", sent, first)
+    assert fast["decision"] == "on_time" and fast["billed_lane"] == "fast"
+
+    # Slow provider: provider, buyer and probe all slow -> repriced
+    sent = live.now_ms()
+    list(live.provider_stream("live_b", "hello", 3500))
+    slow = live.buyer_report(terms, "live_b", sent, live.now_ms())
+    assert slow["decision"] == "provider_slow" and slow["billed_lane"] in ("standard", "slow")
+
+    rows = db.rows("SELECT * FROM decisions WHERE batch_id='live'")
+    result = explain.explain_invoice(rows, catalog())
+    lanes = {l["lane"] for l in result["lines"]}
+    assert "fast" in lanes and slow["billed_lane"] in lanes
+    assert all(l["text"] for l in result["lines"])

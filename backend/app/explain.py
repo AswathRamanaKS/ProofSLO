@@ -42,6 +42,85 @@ def _template(stats):
     return " ".join(parts)
 
 
+def _llm(prompt, max_tokens=400):
+    if config.LLM_PROVIDER == "openai":
+        from openai import OpenAI
+        resp = OpenAI(api_key=config.OPENAI_API_KEY).chat.completions.create(
+            model=config.LLM_MODEL or "gpt-5-mini", messages=[{"role": "user", "content": prompt}])
+        return resp.choices[0].message.content.strip()
+    import anthropic
+    resp = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY).messages.create(
+        model=config.LLM_MODEL or "claude-sonnet-5-5", max_tokens=max_tokens,
+        messages=[{"role": "user", "content": prompt}])
+    return resp.content[0].text.strip()
+
+
+def _invoice_facts(decisions, catalog):
+    """Per billed lane: count, amount, and why requests landed there. Computed by code."""
+    lanes = {}
+    for d in decisions:
+        lane = lanes.setdefault(d["billed_lane"], {"lane": d["billed_lane"], "requests": 0, "by_decision": {},
+                                                   "examples": []})
+        lane["requests"] += 1
+        lane["by_decision"][d["decision"]] = lane["by_decision"].get(d["decision"], 0) + 1
+        if len(lane["examples"]) < 2 and d["decision"] in ("provider_slow", "disputed", "buyer_network"):
+            lane["examples"].append({"request": d["request_id"][-6:], "reason": d["reason"]})
+    for lane in lanes.values():
+        cents = catalog.get(lane["lane"], {}).get("cents", 0)
+        lane["amount_usd"] = round(lane["requests"] * cents / 100, 2)
+        lane["price_per_request_usd"] = round(cents / 100, 4)
+    order = list(catalog)
+    return sorted(lanes.values(), key=lambda l: order.index(l["lane"]) if l["lane"] in order else 99)
+
+
+def _invoice_template(facts):
+    def n(count, one, many):
+        return f"{count} {one if count == 1 else many}"
+
+    lines = []
+    for f in facts:
+        why = []
+        b = f["by_decision"]
+        if b.get("on_time"):
+            why.append(f"{n(b['on_time'], 'was', 'were')} delivered within the lane")
+        if b.get("provider_slow"):
+            why.append(f"{n(b['provider_slow'], 'was', 'were')} slow on the provider side, confirmed by your SDK and "
+                       "our probes, so moved down into this cheaper lane")
+        if b.get("buyer_network"):
+            why.append(f"{n(b['buyer_network'], 'only looked', 'only looked')} slow on your own network, so the lane "
+                       "did not change")
+        if b.get("disputed"):
+            why.append(f"{n(b['disputed'], 'had', 'had')} sources that disagreed or were missing, so stay in the "
+                       "purchased lane, flagged for review")
+        if b.get("excluded"):
+            why.append(f"{n(b['excluded'], 'fell', 'fell')} under a contract exclusion (maintenance or your rate limit)")
+        head = f"{n(f['requests'], 'request', 'requests')}, ${f['amount_usd']:.2f}"
+        lines.append({"lane": f["lane"], "text": f"{head}: " + "; ".join(why) + "."})
+    return lines
+
+
+def explain_invoice(decisions, catalog):
+    """Answer the buyer's 'Why was I charged this?' line by line. Never changes an amount."""
+    facts = _invoice_facts(decisions, catalog)
+    if not facts:
+        return {"lines": [], "by": "nothing billed yet", "facts": facts}
+    if not config.llm_key():
+        return {"lines": _invoice_template(facts), "by": "template (no LLM key set)", "facts": facts}
+    prompt = (
+        "You explain an AI speed-billing invoice to the customer who pays it. For each lane below, write ONE "
+        "plain sentence (under 45 words) saying how many requests were billed there, the amount, and why, using "
+        "only these facts. Mention evidence from the examples where useful. Do not suggest changing amounts. "
+        "Return JSON only: {\"lines\":[{\"lane\":...,\"text\":...}]}. Facts:\n" + json.dumps(facts)
+    )
+    try:
+        import re
+        raw = _llm(prompt, max_tokens=600)
+        parsed = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
+        return {"lines": parsed["lines"], "by": config.LLM_PROVIDER, "facts": facts}
+    except Exception as exc:
+        return {"lines": _invoice_template(facts), "by": f"template (LLM error: {exc.__class__.__name__})", "facts": facts}
+
+
 def explain_batch(decisions):
     stats = _stats(decisions)
     if not config.llm_key():
@@ -54,17 +133,6 @@ def explain_batch(decisions):
         + json.dumps(stats)
     )
     try:
-        if config.LLM_PROVIDER == "openai":
-            from openai import OpenAI
-            resp = OpenAI(api_key=config.OPENAI_API_KEY).chat.completions.create(
-                model=config.LLM_MODEL or "gpt-5-mini", messages=[{"role": "user", "content": prompt}])
-            text = resp.choices[0].message.content
-        else:
-            import anthropic
-            resp = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY).messages.create(
-                model=config.LLM_MODEL or "claude-sonnet-5-5", max_tokens=400,
-                messages=[{"role": "user", "content": prompt}])
-            text = resp.content[0].text
-        return {"text": text.strip(), "by": config.LLM_PROVIDER, "stats": stats}
+        return {"text": _llm(prompt), "by": config.LLM_PROVIDER, "stats": stats}
     except Exception as exc:  # keep the demo going if the model call fails
         return {"text": _template(stats), "by": f"template (LLM error: {exc.__class__.__name__})", "stats": stats}

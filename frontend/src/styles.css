@@ -71,3 +71,4 @@ tr.total td { font-weight: 700; border-bottom: none; }
 .locked { background: #e3f5ea; color: var(--ok); padding: 8px 12px; border-radius: 8px; margin-top: 10px; }
 .event { font-size: 13px; padding: 4px 0; border-bottom: 1px solid var(--line); }
 .rules { margin-top: 8px; }
+.answer { white-space: pre-wrap; font-size: 14px; line-height: 1.5; }

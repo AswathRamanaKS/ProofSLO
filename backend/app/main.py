@@ -4,11 +4,11 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, db, explain, service
+from . import config, db, explain, live, service
 from .contract_ai import extract_rules
 from .stripe_billing import catalog, client as stripe_client
 
@@ -152,6 +152,42 @@ def explain_batch(batch_id: str):
     return explain.explain_batch(db.rows("SELECT * FROM decisions WHERE batch_id=?", (batch_id,)))
 
 
+# ------------------------------------------------------------------ 3b. one real AI request
+
+
+class LiveIn(BaseModel):
+    request_id: str
+    prompt: str
+    provider_delay_ms: int = 0
+
+
+@app.post("/api/live/request")
+def live_request(body: LiveIn):
+    """The provider: streams a real model's answer and logs its own timestamps."""
+    if not service.current_terms():
+        raise HTTPException(400, "Lock the contract terms first.")
+    return StreamingResponse(
+        live.provider_stream(body.request_id, body.prompt[:4000], max(0, min(body.provider_delay_ms, 10000))),
+        media_type="text/plain; charset=utf-8",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+class LiveReportIn(BaseModel):
+    request_id: str
+    sent_ms: int
+    first_token_ms: int | None = None
+
+
+@app.post("/api/live/report")
+def live_report(body: LiveReportIn):
+    """The buyer SDK's timing report. The fixed rules decide the lane."""
+    try:
+        return live.buyer_report(service.current_terms(), body.request_id, body.sent_ms, body.first_token_ms)
+    except Exception as exc:
+        fail(exc)
+
+
 # ------------------------------------------------------------------ 4. billing
 
 
@@ -179,6 +215,17 @@ def finalize():
         return service.finalize()
     except Exception as exc:
         fail(exc)
+
+
+@app.get("/api/invoice/explain")
+def invoice_explain(scope: str = "open"):
+    """'Why was I charged this?' for the open period (settled usage) or the last final invoice."""
+    if scope == "last":
+        inv = db.get_setting("last_invoice")
+        rows = db.rows("SELECT * FROM decisions WHERE invoice_id=?", (inv["id"],)) if inv else []
+    else:
+        rows = db.rows("SELECT * FROM decisions WHERE settlement_id IS NOT NULL AND invoice_id IS NULL")
+    return explain.explain_invoice(rows, catalog())
 
 
 @app.post("/api/late-correction")

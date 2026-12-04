@@ -21,6 +21,9 @@ Customer: AI inference providers selling to businesses abroad. Demo one service 
 - [x] Offline mock of Stripe for development
 - [x] AI batch explanation (LLM + template fallback)
 - [x] React dashboard covering the whole demo
+- [x] One real AI request: backend as provider (streams a real model), browser as buyer SDK, live probe, same rules
+- [x] "Why was I charged this?": AI explains each invoice lane to the buyer from the verified decisions
+- [x] Hint in step 1 to edit the contract live and re-extract
 - [ ] **Before the demo:** run once against the real sandbox (see checklist below)
 - [ ] Optional: meter event cancellation before finalization; second contract preset (voice agent or transcription)
 
