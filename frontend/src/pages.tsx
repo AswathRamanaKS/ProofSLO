@@ -86,6 +86,7 @@ export function Overview({ state, go }: { state: any; go: (p: string) => void })
     return { name: l.name, count, color: laneColors[i] ?? "var(--seq3)", price: l.price_per_1k };
   });
 
+  const topLane = [...laneRows].sort((p: any, q: any) => q.count - p.count)[0];
   return (
     <>
       {hero}
@@ -112,8 +113,8 @@ export function Overview({ state, go }: { state: any; go: (p: string) => void })
 
       <div className="chart-grid">
         <ChartCard
-          title="How requests were decided"
-          subtitle="Fixed rules, not AI, pick one outcome per request."
+          title="Were requests on time?"
+          takeaway={`${pct(d.on_time, n)} were on time. ${nf(d.provider_slow)} were slow because of the provider, ${nf(d.buyer_network)} because of the buyer's own network.`}
           table={{ head: ["Outcome", "Requests", "Share", "Meaning"], rows: decided.map((x) => [x.label, x.value, pct(x.value, n), x.hint]) }}
         >
           <BarList rows={[...decided].sort((p, q) => q.value - p.value).map((x) => ({
@@ -123,56 +124,31 @@ export function Overview({ state, go }: { state: any; go: (p: string) => void })
 
         <ChartCard
           title="What the buyer pays"
-          subtitle={`Purchased lane (${a.purchased_lane}) against what was billed after verification.`}
+          takeaway={a.adjustment_minor > 0
+            ? `Billed ${money(a.billed_minor)} instead of ${money(a.purchased_minor)}: ${money(a.adjustment_minor)} less, because slow requests were billed in a cheaper lane.`
+            : `Billed ${money(a.billed_minor)}. Nothing needed repricing.`}
           table={{ head: ["", "Amount"], rows: [["If every request were billed in the purchased lane", money(a.purchased_minor)], ["Billed after verification", money(a.billed_minor)], ["Returned through repricing", money(a.adjustment_minor)]] }}
         >
           <BarList max={Math.max(a.purchased_minor, a.billed_minor)} rows={[
-            { label: `All in ${a.purchased_lane}`, value: a.purchased_minor, color: "var(--c-other)", display: money(a.purchased_minor), tip: "What the bill would be with no speed verification" },
-            { label: "Billed", value: a.billed_minor, color: "var(--c1)", display: money(a.billed_minor), tip: "Each request in the lane it really delivered" },
+            { label: "Without speed check", value: a.purchased_minor, color: "var(--c-other)", display: money(a.purchased_minor), tip: "The bill if every request were charged at the purchased lane's price" },
+            { label: "With ProofSLO", value: a.billed_minor, color: "var(--c1)", display: money(a.billed_minor), tip: "Each request in the lane it really delivered" },
           ]} />
-          <p className="chart-note">
-            Repricing returned <b>{money(a.adjustment_minor)}</b> to the buyer
-            {a.purchased_minor ? ` (${pct(a.adjustment_minor, a.purchased_minor)} of the purchased-lane total)` : ""}.
-          </p>
         </ChartCard>
 
         <ChartCard
-          wide
-          title="Time to first token against prompt size"
-          subtitle="One dot per request, measured at the provider. 1× is the Fast limit for that request, which already allows longer prompts more time."
-          table={{ head: ["Prompt tokens", "First token (ms)", "Its Fast limit (ms)", "× limit", "Outcome"], rows: a.points.slice(-60).map((p: any) => [nf(p.tokens), nf(p.ttft), nf(p.limit), p.ratio.toFixed(2), labelOf(p.decision)]) }}
-          legend={<Legend items={classes.map((c) => ({ label: c.label, color: c.color, value: nf(classCount(c.key)) }))} />}
-        >
-          <Scatter points={points} classes={classes} standardRatio={a.ratio_standard} />
-        </ChartCard>
-
-        <ChartCard
-          title="Extra delay on the buyer's side"
-          subtitle="Buyer's measured time minus the provider's. Large values are the buyer's own network, which the contract excludes."
-          table={{ head: ["Extra delay", "Requests"], rows: bins.map((b) => [b.label, b.value]) }}
-        >
-          <Columns bins={bins} unit="extra delay between the provider and the buyer" />
-        </ChartCard>
-
-        <ChartCard
-          title="Lane each request was billed in"
-          subtitle="Price per 1,000 requests beside each lane."
+          title="Which lane was each request billed in?"
+          takeaway={`${pct(topLane.count, n)} were billed in the ${topLane.name} lane.`}
           table={{ head: ["Lane", "Requests", "Price / 1k"], rows: laneRows.map((l: any) => [l.name, l.count, money(l.price * 100)]) }}
         >
           <BarList rows={laneRows.map((l: any) => ({
-            label: `${l.name} · ${money(l.price * 100)}/1k`, value: l.count, color: l.color,
+            label: `${l.name} (${money(l.price * 100)} per 1k)`, value: l.count, color: l.color,
             display: `${pct(l.count, n)} (${nf(l.count)})`, tip: `${nf(l.count)} requests billed in the ${l.name} lane`,
           }))} />
-          <p className="chart-note">
-            {laneRows.map((l: any) => `${l.name}: ${money(l.count * l.price * 100 / 1000)}`).join("  ·  ")}
-            {"  ·  "}<b>total {money(a.billed_minor)}</b>
-          </p>
         </ChartCard>
 
         <ChartCard
-          wide
-          title="Traffic, batch by batch"
-          subtitle="Each row is one batch of requests, split by how its requests were decided."
+          title="Each batch you sent"
+          takeaway="One row per batch. The colours show how its requests turned out."
           table={{ head: ["Batch", "Requests", ...DECISIONS.map((x) => x.label), "Held back"], rows: batches.map((b, i) => [`Batch ${a.batches.length - batches.length + i + 1}`, b.n, ...DECISIONS.map((x) => b.counts[x.key] ?? 0), b.held_back]) }}
           legend={<Legend items={DECISIONS.map((x) => ({ label: x.label, color: x.color, value: nf(d[x.key] ?? 0) }))} />}
         >
@@ -182,21 +158,44 @@ export function Overview({ state, go }: { state: any; go: (p: string) => void })
             parts: DECISIONS.map((x) => ({ key: x.key, label: x.label, color: x.color, value: b.counts[x.key] ?? 0 })),
           }))} />
         </ChartCard>
-
-        <ChartCard
-          title="What ProofMeter held back"
-          subtitle="Records removed before billing, so nothing is billed twice or on one side's word."
-          table={{ head: ["Reason", "Records"], rows: Object.entries(a.flag_totals).map(([k, v]) => [flagNames[k] ?? k, v as number]) }}
-        >
-          {Object.keys(a.flag_totals).length === 0
-            ? <p className="muted">Nothing held back yet.</p>
-            : <BarList rows={Object.entries(a.flag_totals).sort((p: any, q: any) => q[1] - p[1]).map(([k, v]: any) => ({
-                label: flagNames[k] ?? k, value: v, color: "var(--seq2)", tip: `${v} records`,
-              }))} />}
-        </ChartCard>
-
-        <LatestDecisions state={state} />
       </div>
+
+      <details className="more">
+        <summary>More detail <span className="muted-inline">timing, delays, removed records, latest decisions</span></summary>
+        <div className="chart-grid">
+          <ChartCard
+            wide
+            title="How long each request waited"
+            subtitle="One dot per request. Dots above the dashed Fast limit waited longer than the Fast lane allows for that prompt size (long prompts are allowed more time). 1× means exactly at the limit."
+            table={{ head: ["Prompt tokens", "First token (ms)", "Its Fast limit (ms)", "× limit", "Outcome"], rows: a.points.slice(-60).map((p: any) => [nf(p.tokens), nf(p.ttft), nf(p.limit), p.ratio.toFixed(2), labelOf(p.decision)]) }}
+            legend={<Legend items={classes.map((c) => ({ label: c.label, color: c.color, value: nf(classCount(c.key)) }))} />}
+          >
+            <Scatter points={points} classes={classes} standardRatio={a.ratio_standard} />
+          </ChartCard>
+
+          <ChartCard
+            title="Delay on the buyer's side"
+            subtitle="Large delays are the buyer's own network, which the contract excludes."
+            table={{ head: ["Extra delay", "Requests"], rows: bins.map((b) => [b.label, b.value]) }}
+          >
+            <Columns bins={bins} unit="extra delay between the provider and the buyer" />
+          </ChartCard>
+
+          <ChartCard
+            title="Records removed before billing"
+            subtitle="So nothing is billed twice or on one side's word."
+            table={{ head: ["Reason", "Records"], rows: Object.entries(a.flag_totals).map(([k, v]) => [flagNames[k] ?? k, v as number]) }}
+          >
+            {Object.keys(a.flag_totals).length === 0
+              ? <p className="muted">Nothing removed yet.</p>
+              : <BarList rows={Object.entries(a.flag_totals).sort((p: any, q: any) => q[1] - p[1]).map(([k, v]: any) => ({
+                  label: flagNames[k] ?? k, value: v, color: "var(--seq2)", tip: `${v} records`,
+                }))} />}
+          </ChartCard>
+
+          <LatestDecisions state={state} />
+        </div>
+      </details>
     </>
   );
 }

@@ -74,8 +74,8 @@ export function Legend({ items }: { items: { label: string; color: string; value
 export type TableData = { head: string[]; rows: (string | number)[][] };
 
 /** A titled chart with a Chart / Table switch. The table holds exactly what the chart draws. */
-export function ChartCard({ title, subtitle, table, legend, children, wide }: {
-  title: string; subtitle?: string; table: TableData; legend?: ReactNode; children: ReactNode; wide?: boolean;
+export function ChartCard({ title, takeaway, subtitle, table, legend, children, wide }: {
+  title: string; takeaway?: string; subtitle?: string; table: TableData; legend?: ReactNode; children: ReactNode; wide?: boolean;
 }) {
   const [view, setView] = useState<"chart" | "table">("chart");
   return (
@@ -83,6 +83,7 @@ export function ChartCard({ title, subtitle, table, legend, children, wide }: {
       <figcaption>
         <div>
           <h3>{title}</h3>
+          {takeaway && <p className="takeaway">{takeaway}</p>}
           {subtitle && <p className="chart-sub">{subtitle}</p>}
         </div>
         <div className="seg" role="group" aria-label={`${title}: view`}>
@@ -227,7 +228,7 @@ export function Scatter({ points, classes, standardRatio }: {
             </g>
           ))}
           <text x={(m.l + w - m.r) / 2} y={H - 6} textAnchor="middle" className="axis-title">Prompt size (tokens, log scale)</text>
-          <text transform={`translate(12 ${(m.t + H - m.b) / 2}) rotate(-90)`} textAnchor="middle" className="axis-title">Time to first token ÷ Fast limit</text>
+          <text transform={`translate(12 ${(m.t + H - m.b) / 2}) rotate(-90)`} textAnchor="middle" className="axis-title">Wait compared with the Fast limit</text>
 
           <line x1={m.l} x2={w - m.r} y1={Y(1)} y2={Y(1)} className="limit" />
           <text x={w - m.r + 8} y={Y(1) + 4} className="limit-text">Fast limit</text>
