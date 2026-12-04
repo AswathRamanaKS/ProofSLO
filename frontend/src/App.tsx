@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, money, setCurrency, symbol } from "./api";
 import { Activity, BaselineChart, HowItWorks, Overview } from "./pages";
+import Aurora from "./Aurora";
 
 type Lane = { name: string; max_ttft_ms: number | null; price_per_1k: number; quote: string };
 type Rules = {
@@ -44,6 +45,7 @@ export default function App() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [page, go] = usePage();
+  const [theme, flipTheme] = useTheme();
 
   const refresh = useCallback(async () => {
     try {
@@ -77,6 +79,14 @@ export default function App() {
 
   return (
     <div className="page">
+      <div className="bg-layer" aria-hidden="true">
+        <Aurora
+          colorStops={theme === "dark" ? ["#0a4a44", "#1e3fa8", "#0b5d52"] : ["#7ff0dc", "#a8cdfc", "#7ff0dc"]}
+          amplitude={1.2} blend={0.75} speed={0.6} height={0.55} glow={0.9} layers={3}
+          brightness={theme === "dark" ? 0.9 : 1} lightMode={theme === "light"}
+        />
+        <div className="bg-veil" />
+      </div>
       <header className="topbar">
         <div className="brand">
           <svg className="mark" viewBox="0 0 28 28" width="30" height="30" aria-hidden="true">
@@ -95,7 +105,7 @@ export default function App() {
             Stripe: {state.stripe_mode === "sandbox" ? "sandbox" : "offline mock"}
           </span>
           <span className={`badge ${state.llm ? "ok" : "warn"}`}>AI: {state.llm ?? "no key (fallback parser)"}</span>
-          <ThemeToggle />
+          <ThemeToggle theme={theme} flip={flipTheme} />
           <button className="ghost" onClick={() => run("Resetting", () => api("/api/reset", {}))}>
             Reset demo
           </button>
@@ -121,7 +131,7 @@ export default function App() {
 
 // ------------------------------------------------------------------ light / dark
 
-function ThemeToggle() {
+function useTheme(): [string, () => void] {
   const [theme, setTheme] = useState<string>(() => document.documentElement.dataset.theme || "light");
   const flip = () => {
     const next = theme === "dark" ? "light" : "dark";
@@ -129,6 +139,10 @@ function ThemeToggle() {
     try { localStorage.setItem("theme", next); } catch { /* private mode: the choice just isn't remembered */ }
     setTheme(next);
   };
+  return [theme, flip];
+}
+
+function ThemeToggle({ theme, flip }: { theme: string; flip: () => void }) {
   return (
     <button className="ghost icon" onClick={flip} aria-pressed={theme === "dark"} aria-label="Dark mode" title={theme === "dark" ? "Switch to light" : "Switch to dark"}>
       {theme === "dark" ? (

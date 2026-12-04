@@ -78,13 +78,15 @@ export function Overview({ state, go }: { state: any; go: (p: string) => void })
 
   return (
     <>
-      <section>
-        <h2>Overview</h2>
-        <p className="hint">
+      <header className="hero">
+        <h2>Every request, billed at the speed it delivered.</h2>
+        <p>
           What ProofSLO has verified so far: how each request was decided, what the buyer is billed, and where the
           time went. Every chart has a table view with the same numbers.
         </p>
-        <div className="kpis">
+      </header>
+      <section className="plain-glass">
+        <div className="kpis kpis-flush">
           <Kpi label="Requests verified" value={nf(n)} sub="matched on both sides, ready to bill" />
           <Kpi label="Delivered on time" value={pct(d.on_time, n)} sub={`${nf(d.on_time)} of ${nf(n)} in the purchased lane`} />
           <Kpi label="Repriced, provider slow" value={nf(d.provider_slow)} sub={`${pct(d.provider_slow, n)} billed in a slower lane`} />
