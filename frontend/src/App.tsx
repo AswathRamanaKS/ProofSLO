@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, money } from "./api";
+import { api, money, setCurrency, symbol } from "./api";
+import { Activity, BaselineChart, HowItWorks, Overview } from "./pages";
 
-type Lane = { name: string; max_ttft_ms: number | null; price_per_1k_usd: number; quote: string };
+type Lane = { name: string; max_ttft_ms: number | null; price_per_1k: number; quote: string };
 type Rules = {
   provider: string;
   customer: string;
@@ -42,10 +43,13 @@ export default function App() {
   const [state, setState] = useState<any>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
+  const [page, go] = usePage();
 
   const refresh = useCallback(async () => {
     try {
-      setState(await api("/api/state"));
+      const st = await api("/api/state");
+      setCurrency(st.terms?.rules?.currency);
+      setState(st);
     } catch (e: any) {
       setError(e.message);
     }
@@ -73,32 +77,123 @@ export default function App() {
 
   return (
     <div className="page">
-      <header>
-        <div>
-          <h1>ProofSLO</h1>
-          <p className="sub">Bill every AI request at the speed it actually delivered.</p>
+      <header className="topbar">
+        <div className="brand">
+          <svg className="mark" viewBox="0 0 28 28" width="30" height="30" aria-hidden="true">
+            <rect x="1" y="1" width="26" height="26" rx="7" fill="var(--accent)" />
+            <rect x="6" y="7" width="16" height="3" rx="1.5" fill="var(--on-accent)" />
+            <rect x="6" y="12.5" width="11" height="3" rx="1.5" fill="var(--on-accent)" opacity="0.8" />
+            <rect x="6" y="18" width="6" height="3" rx="1.5" fill="var(--on-accent)" opacity="0.6" />
+          </svg>
+          <div>
+            <h1>ProofSLO</h1>
+            <p className="sub">Bill every AI request at the speed it actually delivered.</p>
+          </div>
         </div>
         <div className="badges">
           <span className={`badge ${state.stripe_mode === "sandbox" ? "ok" : "warn"}`}>
             Stripe: {state.stripe_mode === "sandbox" ? "sandbox" : "offline mock"}
           </span>
           <span className={`badge ${state.llm ? "ok" : "warn"}`}>AI: {state.llm ?? "no key (fallback parser)"}</span>
+          <ThemeToggle />
           <button className="ghost" onClick={() => run("Resetting", () => api("/api/reset", {}))}>
             Reset demo
           </button>
         </div>
       </header>
+      <Nav state={state} page={page} />
 
-      {busy && <div className="busy">{busy}…</div>}
-      {error && <div className="error">{error}</div>}
+      {busy && <div className="busy" role="status"><span className="pulse" />{busy}…</div>}
+      {error && <div className="error" role="alert">{error}</div>}
 
-      <ContractStep state={state} run={run} />
-      <BuyerStep state={state} run={run} refresh={refresh} />
-      <TrafficStep state={state} run={run} />
-      <LiveStep state={state} />
-      <BillingStep state={state} run={run} />
-      <EventsPanel state={state} />
+      {page === "overview" && <Overview state={state} go={go} />}
+      {page === "how" && <HowItWorks go={go} />}
+      {page === "contract" && <ContractStep state={state} run={run} />}
+      {page === "buyer" && <BuyerStep state={state} run={run} refresh={refresh} />}
+      {page === "traffic" && <TrafficStep state={state} run={run} />}
+      {page === "live" && <LiveStep state={state} />}
+      {page === "billing" && <BillingStep state={state} run={run} />}
+      {page === "activity" && <Activity state={state} />}
     </div>
+  );
+}
+
+
+// ------------------------------------------------------------------ light / dark
+
+function ThemeToggle() {
+  const [theme, setTheme] = useState<string>(() => document.documentElement.dataset.theme || "light");
+  const flip = () => {
+    const next = theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem("theme", next); } catch { /* private mode: the choice just isn't remembered */ }
+    setTheme(next);
+  };
+  return (
+    <button className="ghost icon" onClick={flip} aria-pressed={theme === "dark"} aria-label="Dark mode" title={theme === "dark" ? "Switch to light" : "Switch to dark"}>
+      {theme === "dark" ? (
+        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="10" cy="10" r="3.6" fill="none" stroke="currentColor" strokeWidth="1.8" /><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
+      ) : (
+        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M16.5 11.6A6.8 6.8 0 0 1 8.4 3.5a6.8 6.8 0 1 0 8.1 8.1z" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" /></svg>
+      )}
+    </button>
+  );
+}
+
+// ------------------------------------------------------------------ pages + navigation
+
+type NavItem = { id: string; label: string; n?: string; group: number };
+const PAGES: NavItem[] = [
+  { id: "overview", label: "Overview", group: 0 },
+  { id: "how", label: "How it works", group: 0 },
+  { id: "contract", label: "Contract", n: "1", group: 1 },
+  { id: "buyer", label: "Subscribe", n: "2", group: 1 },
+  { id: "traffic", label: "Traffic", n: "3", group: 1 },
+  { id: "live", label: "Live request", n: "3b", group: 1 },
+  { id: "billing", label: "Billing", n: "4", group: 1 },
+  { id: "activity", label: "Activity", group: 2 },
+];
+
+// The page lives in the URL hash (#/billing), so refresh, back and shared links all work.
+function usePage(): [string, (p: string) => void] {
+  const read = () => {
+    const h = window.location.hash.replace(/^#\/?/, "");
+    return PAGES.some((p) => p.id === h) ? h : "overview";
+  };
+  const [page, setPage] = useState(read);
+  useEffect(() => {
+    const onHash = () => { setPage(read()); window.scrollTo({ top: 0 }); };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  return [page, (p: string) => { window.location.hash = "/" + p; }];
+}
+
+function Nav({ state, page }: { state: any; page: string }) {
+  const done: Record<string, boolean> = {
+    contract: !!state.terms,
+    buyer: state.buyer?.status === "active",
+    billing: !!state.last_invoice,
+  };
+  return (
+    <nav className="rail" aria-label="Pages">
+      {PAGES.map((p, i) => (
+        <span key={p.id} className="rail-cell">
+          {i > 0 && PAGES[i - 1].group !== p.group && <span className="rail-sep" aria-hidden="true" />}
+          <a href={`#/${p.id}`} className={`rail-item${page === p.id ? " on" : ""}${done[p.id] ? " done" : ""}`}
+             aria-current={page === p.id ? "page" : undefined}>
+            {p.n && (
+              <span className="rail-n">
+                {done[p.id] ? (
+                  <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                ) : p.n}
+              </span>
+            )}
+            {p.label}
+          </a>
+        </span>
+      ))}
+    </nav>
   );
 }
 
@@ -114,7 +209,7 @@ function ContractStep({ state, run }: { state: any; run: any }) {
   }, [text]);
 
   return (
-    <section>
+    <section id="contract">
       <h2><span className="step">1</span> Contract → billing rules <span className="tag">AI</span></h2>
       <p className="hint">
         AI reads the signed speed addendum and extracts lanes, prices and exclusions. Every value must quote its
@@ -142,7 +237,7 @@ function ContractStep({ state, run }: { state: any; run: any }) {
             <>
               <RulesView rules={terms.rules} problems={[]} />
               <div className="locked">
-                <div>🔒 Locked {terms.locked_at}</div>
+                <div>Locked {terms.locked_at}</div>
                 <div className="mono">terms hash {terms.terms_hash.slice(0, 24)}…</div>
               </div>
               <h3>Learned latency baseline <span className="tag">AI</span></h3>
@@ -162,6 +257,7 @@ function ContractStep({ state, run }: { state: any; run: any }) {
           )}
         </div>
       </div>
+      {!draft && terms && <BaselineChart baseline={terms.baseline} />}
     </section>
   );
 }
@@ -180,7 +276,7 @@ function RulesView({ rules, problems }: { rules: Rules; problems: string[] }) {
             <tr key={l.name}>
               <td><b>{l.name}</b></td>
               <td>{l.max_ttft_ms == null ? "best effort" : `${l.max_ttft_ms} ms`}</td>
-              <td>${l.price_per_1k_usd.toFixed(2)}</td>
+              <td>{symbol()}{l.price_per_1k.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
               <td className="quote">“{l.quote}”</td>
             </tr>
           ))}
@@ -213,7 +309,7 @@ function BuyerStep({ state, run, refresh }: { state: any; run: any; refresh: () 
   }, [returned, buyer?.status, refresh]);
 
   return (
-    <section>
+    <section id="buyer">
       <h2><span className="step">2</span> Buyer subscribes <span className="tag stripe">Stripe Checkout</span></h2>
       <p className="hint">The buyer subscribes to one metered price per lane and saves a card. No usage is charged yet.</p>
       {mockSession && buyer?.status !== "active" && (
@@ -264,7 +360,7 @@ function TrafficStep({ state, run }: { state: any; run: any }) {
     });
 
   return (
-    <section>
+    <section id="traffic">
       <h2><span className="step">3</span> Traffic → verified decisions</h2>
       <p className="hint">
         Each request is timed by the buyer's SDK, the provider's server and ProofSLO probes. ProofMeter matches both
@@ -401,7 +497,7 @@ function LiveStep({ state }: { state: any }) {
   };
 
   return (
-    <section>
+    <section id="live">
       <h2><span className="step">3b</span> One real AI request <span className="tag">live</span></h2>
       <p className="hint">
         {state.llm ? `Not simulated: the backend forwards this prompt to a real ${state.llm} model` : "No AI key set, so a simulated model answers here; with a key, the backend forwards this prompt to a real model"} as
@@ -458,7 +554,7 @@ function BillingStep({ state, run }: { state: any; run: any }) {
   const load = () => run("Loading invoice preview", async () => setBilling(await api("/api/billing")));
 
   return (
-    <section>
+    <section id="billing">
       <h2><span className="step">4</span> Bill verified usage <span className="tag stripe">Stripe Billing</span></h2>
       <p className="hint">
         Only matched, verified requests become meter events (one per lane per settlement, idempotent). Compare
@@ -560,19 +656,5 @@ function InvoiceTable({ lines, total }: { lines: InvoiceLine[]; total: number })
         <tr className="total"><td>Total</td><td></td><td>{money(total)}</td></tr>
       </tbody>
     </table>
-  );
-}
-
-function EventsPanel({ state }: { state: any }) {
-  if (!state.events?.length) return null;
-  return (
-    <section>
-      <h2>Stripe webhooks received</h2>
-      {state.events.map((e: any) => (
-        <div key={e.id} className="event">
-          <span className="mono">{e.received_at}</span> <b>{e.type}</b> — {e.summary}
-        </div>
-      ))}
-    </section>
   );
 }

@@ -89,6 +89,9 @@ frontend/src/App.tsx       the dashboard
 
 ## Known limits
 
+- Currency is INR in the sample contract: a Stripe account registered in India cannot take USD from non-Indian customers, even in test mode. Pay Checkout with the Indian test card `4000 0035 6000 0008` and complete the 3DS prompt. Other currencies work if the account can accept them.
+- Stripe processes meter events asynchronously (can take a minute or more); *Finalize* waits until Stripe's preview matches the ledger before closing the invoice.
+
 - Batch traffic, delays and probes are simulated; step 3b sends one real model request (with an AI key set); the Stripe side is real.
 - Meter events are sent once per lane per settlement (not per request) to keep the demo fast; each request in the ledger records its settlement id.
 - *Finalize* resets the subscription's billing cycle to invoice usage immediately, which is a demo shortcut.

@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, db, explain, live, service
+from . import analytics, config, db, explain, live, service
 from .contract_ai import extract_rules
 from .stripe_billing import catalog, client as stripe_client
 
@@ -130,6 +130,12 @@ def traffic(body: BatchIn):
         return service.run_batch(max(1, min(body.n, 300)), body.buyer_delay_ms, body.provider_delay_ms)
     except Exception as exc:
         fail(exc)
+
+
+@app.get("/api/analytics")
+def get_analytics():
+    """Everything the Overview and chart panels draw. Read-only."""
+    return analytics.build()
 
 
 @app.get("/api/decisions")

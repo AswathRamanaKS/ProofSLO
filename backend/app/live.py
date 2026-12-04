@@ -24,8 +24,8 @@ def model_name():
     if not config.llm_key():
         return "simulated-model"
     if config.LLM_PROVIDER == "openai":
-        return config.LLM_MODEL or "gpt-5-mini"
-    return config.LLM_MODEL or "claude-sonnet-5-5"
+        return config.LIVE_MODEL or config.LLM_MODEL or "gpt-5-mini"
+    return config.LIVE_MODEL or config.LLM_MODEL or "claude-sonnet-5-5"
 
 
 def stream_tokens(prompt, max_tokens=300):
@@ -40,11 +40,22 @@ def stream_tokens(prompt, max_tokens=300):
 
     if config.LLM_PROVIDER == "openai":
         from openai import OpenAI
-        stream = OpenAI(api_key=config.OPENAI_API_KEY).chat.completions.create(
-            model=model_name(), stream=True, messages=[{"role": "user", "content": prompt}])
-        for chunk in stream:
-            if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-                yield chunk.choices[0].delta.content
+        client = OpenAI(api_key=config.OPENAI_API_KEY, max_retries=0)
+        # The gateway (OpenRouter) sometimes rejects a call when two arrive together; retry before any
+        # token has been sent, so the first-token time still measures the model, not our retries.
+        for attempt in range(3):
+            try:
+                stream = client.chat.completions.create(
+                    model=model_name(), stream=True, max_tokens=max_tokens,
+                    messages=[{"role": "user", "content": prompt}])
+                for chunk in stream:
+                    if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                        yield chunk.choices[0].delta.content
+                return
+            except Exception:
+                if attempt == 2:
+                    raise
+                time.sleep(0.6 * (attempt + 1))
         return
 
     import anthropic
@@ -105,7 +116,7 @@ def buyer_report(terms, request_id, sent_ms, first_token_ms):
         raise ValueError("No provider log for this request yet; ProofMeter holds it back.")
 
     probe = None
-    for _ in range(80):  # the probe may still be waiting for its own first token
+    for _ in range(150):  # the probe may still be waiting for its own first token (gateway adds latency)
         probe = db.one("SELECT ttft_ms FROM probe_samples WHERE region=?", ("live-probe:" + request_id,))
         if probe:
             break

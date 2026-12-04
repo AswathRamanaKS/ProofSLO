@@ -23,7 +23,7 @@ stripe.api_key = config.STRIPE_SECRET_KEY or None
 
 
 def cents_per_request(lane):
-    return lane["price_per_1k_usd"] * 100 / 1000
+    return lane["price_per_1k"] * 100 / 1000
 
 
 def catalog():
@@ -59,7 +59,7 @@ class SandboxStripe:
             )
             price = stripe.Price.create(
                 product=product.id,
-                currency=rules.get("currency", "usd"),
+                currency=rules.get("currency", "inr"),
                 unit_amount_decimal=f"{cents_per_request(lane):.4f}",
                 recurring={"interval": "month", "usage_type": "metered", "meter": meter.id},
                 nickname=f"{lane['name']} lane",
@@ -102,8 +102,18 @@ class SandboxStripe:
 
     def finalize_and_charge(self, subscription_id):
         """Close the current period now, finalize its invoice and charge the saved card."""
-        sub = stripe.Subscription.modify(subscription_id, billing_cycle_anchor="now", proration_behavior="none")
-        invoice = stripe.Invoice.retrieve(sub.latest_invoice)
+        # Pinned: with the newest API version this anchor reset is rejected ("Invalid object").
+        sub = stripe.Subscription.modify(subscription_id, billing_cycle_anchor="now", proration_behavior="none",
+                                         stripe_version="2025-03-31.basil")
+        invoice_id = sub.latest_invoice
+        if not invoice_id:  # the anchor reset can leave latest_invoice empty for a moment
+            found = stripe.Invoice.list(subscription=subscription_id, limit=1).data
+            if not found:
+                raise ValueError("Stripe did not create an invoice for this period yet; try again.")
+            invoice_id = found[0].id
+        if not isinstance(invoice_id, str):
+            invoice_id = invoice_id.id
+        invoice = stripe.Invoice.retrieve(invoice_id)
         if invoice.status == "draft":
             invoice = stripe.Invoice.finalize_invoice(invoice.id)
         if invoice.status == "open" and invoice.amount_due > 0:
@@ -137,6 +147,8 @@ def _get(obj, *path):
 
 
 def _summarise_invoice(inv):
+    if hasattr(inv, "to_dict"):  # stripe-python objects are not dicts; plain dicts keep working
+        inv = inv.to_dict()
     price_to_lane = {v["price_id"]: k for k, v in catalog().items()}
     lines = []
     for line in inv["lines"]["data"]:
@@ -206,7 +218,7 @@ class MockStripe:
             lines.append({"lane": lane, "quantity": qty, "amount_cents": round(qty * item["cents"]),
                           "description": f"{qty} × {lane} lane"})
         total = sum(l["amount_cents"] for l in lines)
-        return {"id": "in_mock_" + uuid.uuid4().hex[:8], "status": status, "currency": "usd",
+        return {"id": "in_mock_" + uuid.uuid4().hex[:8], "status": status, "currency": "inr",
                 "total_cents": total, "amount_due_cents": 0 if status == "paid" else total,
                 "amount_paid_cents": total if status == "paid" else 0, "hosted_invoice_url": None, "lines": lines}
 

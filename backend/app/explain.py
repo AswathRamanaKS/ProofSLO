@@ -67,10 +67,17 @@ def _invoice_facts(decisions, catalog):
             lane["examples"].append({"request": d["request_id"][-6:], "reason": d["reason"]})
     for lane in lanes.values():
         cents = catalog.get(lane["lane"], {}).get("cents", 0)
-        lane["amount_usd"] = round(lane["requests"] * cents / 100, 2)
-        lane["price_per_request_usd"] = round(cents / 100, 4)
+        lane["amount"] = round(lane["requests"] * cents / 100, 2)
+        lane["price_per_request"] = round(cents / 100, 4)
     order = list(catalog)
     return sorted(lanes.values(), key=lambda l: order.index(l["lane"]) if l["lane"] in order else 99)
+
+
+def _symbol():
+    from . import service
+    terms = service.current_terms()
+    cur = ((terms or {}).get("rules") or {}).get("currency", "inr").lower()
+    return {"inr": "₹", "usd": "$"}.get(cur, cur.upper() + " ")
 
 
 def _invoice_template(facts):
@@ -94,7 +101,7 @@ def _invoice_template(facts):
                        "purchased lane, flagged for review")
         if b.get("excluded"):
             why.append(f"{n(b['excluded'], 'fell', 'fell')} under a contract exclusion (maintenance or your rate limit)")
-        head = f"{n(f['requests'], 'request', 'requests')}, ${f['amount_usd']:.2f}"
+        head = f"{n(f['requests'], 'request', 'requests')}, {_symbol()}{f['amount']:.2f}"
         lines.append({"lane": f["lane"], "text": f"{head}: " + "; ".join(why) + "."})
     return lines
 
@@ -109,7 +116,7 @@ def explain_invoice(decisions, catalog):
     prompt = (
         "You explain an AI speed-billing invoice to the customer who pays it. For each lane below, write ONE "
         "plain sentence (under 45 words) saying how many requests were billed there, the amount, and why, using "
-        "only these facts. Mention evidence from the examples where useful. Do not suggest changing amounts. "
+        "only these facts. Write every amount with the currency symbol " + _symbol() + " (never $ unless that is the symbol). Mention evidence from the examples where useful. Do not suggest changing amounts. "
         "Return JSON only: {\"lines\":[{\"lane\":...,\"text\":...}]}. Facts:\n" + json.dumps(facts)
     )
     try:

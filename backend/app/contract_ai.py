@@ -15,7 +15,7 @@ from . import config
 class Lane(BaseModel):
     name: str
     max_ttft_ms: int | None = Field(description="None means best effort")
-    price_per_1k_usd: float
+    price_per_1k: float
     quote: str
 
 
@@ -29,7 +29,7 @@ class MaintenanceWindow(BaseModel):
 class Rules(BaseModel):
     provider: str
     customer: str
-    currency: str = "usd"
+    currency: str = "inr"
     measurement: str = "time_to_first_token"
     reference_prompt_tokens: int
     purchased_lane: str
@@ -44,12 +44,12 @@ class Rules(BaseModel):
 PROMPT = """You turn a signed AI service contract into billing rules.
 Return ONLY a JSON object with exactly these keys:
 {
-  "provider": string, "customer": string, "currency": "usd" or another ISO code (lowercase),
+  "provider": string, "customer": string, "currency": ISO code in lowercase, e.g. "inr" or "usd",
   "measurement": "time_to_first_token",
   "reference_prompt_tokens": integer,
   "purchased_lane": lane name the customer purchased,
   "lanes": [ {"name": short lowercase name, "max_ttft_ms": integer or null for best effort,
-              "price_per_1k_usd": number, "quote": exact sentence from the contract} ],
+              "price_per_1k": number, "quote": exact sentence from the contract} ],
   "maintenance_windows": [ {"day": "sunday", "start_utc": "HH:MM", "end_utc": "HH:MM",
                             "quote": exact sentence} ],
   "exclude_rate_limited": boolean, "exclude_buyer_network": boolean,
@@ -132,12 +132,12 @@ def fallback_parse(contract_text: str) -> Rules:
 
     lanes = []
     for s in sentences:
-        m = re.search(r"(\w+) lane: (?:TTFT of ([\d,]+) milliseconds or less|best effort).*?USD ([\d.]+) per 1,000", s, re.I)
+        m = re.search(r"(\w+) lane: (?:TTFT of ([\d,]+) milliseconds or less|best effort).*?(?:INR|USD|Rs\.?|₹)\s*([\d,.]+) per 1,000", s, re.I)
         if m:
             lanes.append(Lane(
                 name=m.group(1).lower(),
                 max_ttft_ms=int(m.group(2).replace(",", "")) if m.group(2) else None,
-                price_per_1k_usd=float(m.group(3)),
+                price_per_1k=float(m.group(3).replace(",", "")),
                 quote=re.sub(r"^[\d.]+\s*", "", s),
             ))
 

@@ -1,4 +1,4 @@
-fastapi>=0.115
+fastapi>=0.115,<0.165  # 0.165 crashes at startup with the current opentelemetry-api
 uvicorn>=0.30
 stripe>=17.0
 python-dotenv>=1.0

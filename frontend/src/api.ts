@@ -10,5 +10,9 @@ export async function api<T = any>(path: string, body?: unknown): Promise<T> {
   return data as T;
 }
 
+// Currency of the locked contract; set from /api/state so every amount shows the right symbol.
+let currency = "inr";
+export const setCurrency = (c: string | undefined) => { currency = (c || "inr").toLowerCase(); };
+export const symbol = () => (currency === "inr" ? "₹" : currency === "usd" ? "$" : currency.toUpperCase() + " ");
 export const money = (cents: number | null | undefined) =>
-  cents == null ? "—" : `$${(cents / 100).toFixed(2)}`;
+  cents == null ? "—" : `${symbol()}${(cents / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;

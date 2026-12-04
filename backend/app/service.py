@@ -1,6 +1,7 @@
 """The ProofSLO flow, step by step. The API in main.py calls these functions."""
 import hashlib
 import json
+import time
 import uuid
 from datetime import datetime, timezone
 
@@ -181,8 +182,25 @@ def invoice_preview():
     return stripe_client.invoice_preview(buyer["stripe_subscription_id"])
 
 
+def _wait_for_stripe_usage(subscription_id, expected_cents, timeout_s=120):
+    """Stripe processes meter events asynchronously. Closing the invoice before they land would
+    bill too little, so wait until Stripe's preview equals the ProofSLO ledger."""
+    if expected_cents <= 0:
+        return
+    deadline = time.time() + timeout_s
+    total = None
+    while time.time() < deadline:
+        total = stripe_client.invoice_preview(subscription_id)["total_cents"]
+        if total is not None and round(total) == round(expected_cents):
+            return
+        time.sleep(4)
+    raise ValueError(f"Stripe is still processing the usage (it shows {total}, the ledger says {round(expected_cents)}). "
+                     "Wait a moment and try again.")
+
+
 def finalize():
     buyer = _require_active_buyer()
+    _wait_for_stripe_usage(buyer["stripe_subscription_id"], ledger()["total_cents"])
     invoice = stripe_client.finalize_and_charge(buyer["stripe_subscription_id"])
     db.execute("UPDATE decisions SET invoice_id=? WHERE settlement_id IS NOT NULL AND invoice_id IS NULL", (invoice["id"],))
     db.set_setting("last_invoice", invoice)

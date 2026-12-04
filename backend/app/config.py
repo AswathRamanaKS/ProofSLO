@@ -15,6 +15,8 @@ LLM_PROVIDER = os.getenv("LLM_PROVIDER", "anthropic").strip().lower()
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 LLM_MODEL = os.getenv("LLM_MODEL", "").strip()
+# Model for the one live request (step 3b). Pick a fast one: the Fast lane is judged on its first token.
+LIVE_MODEL = os.getenv("LIVE_MODEL", "").strip()
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
 DB_PATH = os.getenv("DB_PATH", str(BACKEND_DIR / "proofslo.db"))

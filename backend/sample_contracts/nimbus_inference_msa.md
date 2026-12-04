@@ -7,9 +7,9 @@ to the Master Services Agreement between Nimbus Inference Inc. ("Provider") and 
 1.3 Speed is verified from three sources: the Customer's client SDK, the Provider's server logs, and independent probes operated by ProofSLO. A request is repriced only when all three sources agree.
 
 2. Speed lanes and prices
-2.1 Fast lane: TTFT of 1,000 milliseconds or less. Price: USD 50.00 per 1,000 requests.
-2.2 Standard lane: TTFT of 3,000 milliseconds or less. Price: USD 30.00 per 1,000 requests.
-2.3 Slow lane: best effort, no TTFT target. Price: USD 10.00 per 1,000 requests.
+2.1 Fast lane: TTFT of 1,000 milliseconds or less. Price: INR 4,000.00 per 1,000 requests.
+2.2 Standard lane: TTFT of 3,000 milliseconds or less. Price: INR 2,400.00 per 1,000 requests.
+2.3 Slow lane: best effort, no TTFT target. Price: INR 800.00 per 1,000 requests.
 2.4 The Customer purchases the Fast lane. Each request is billed in the lane it actually delivered, as verified under clause 1.3.
 
 3. Exclusions
