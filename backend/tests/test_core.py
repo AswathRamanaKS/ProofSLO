@@ -110,6 +110,19 @@ def test_full_flow_in_mock_mode():
     assert correction["amount_cents"] > 0 and correction["credit_note"]["id"]
 
 
+def test_resubscribing_starts_a_new_open_period():
+    from app import db, service
+    db.init()
+    db.reset_demo_data()
+    service.lock_terms(CONTRACT, locked_rules())
+    service.subscribe_direct("buyer@example.com")
+    service.run_batch(30, seed=4)
+    service.settle()
+    assert service.ledger()["total_cents"] > 0
+    service.subscribe_direct("buyer@example.com")      # e.g. after a refused finalize
+    assert service.ledger()["total_cents"] == 0           # old usage is not on the new invoice
+
+
 def test_live_request_and_invoice_explanation():
     from app import db, explain, live, service
     from app.stripe_billing import catalog

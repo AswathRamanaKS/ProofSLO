@@ -39,9 +39,9 @@ def stream_tokens(prompt, max_tokens=300):
         return
 
     if config.LLM_PROVIDER == "openai":
-        from openai import OpenAI
-        stream = OpenAI(api_key=config.OPENAI_API_KEY).chat.completions.create(
-            model=model_name(), stream=True, messages=[{"role": "user", "content": prompt}])
+        stream = config.openai_client().chat.completions.create(
+            model=model_name(), stream=True, messages=[{"role": "user", "content": prompt}],
+            **config.openai_limit(max_tokens))
         for chunk in stream:
             if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
                 yield chunk.choices[0].delta.content
@@ -61,7 +61,7 @@ def _probe(request_id, delay_ms):
     started = now_ms()
     try:
         time.sleep(delay_ms / 1000)
-        for _ in stream_tokens(PROBE_PROMPT, max_tokens=5):
+        for _ in stream_tokens(PROBE_PROMPT, max_tokens=16):
             ttft = now_ms() - started
             break
         else:
@@ -85,7 +85,8 @@ def provider_stream(request_id, prompt, provider_delay_ms=0):
                 first_token = now_ms()
             yield chunk
     except Exception as exc:
-        yield f"\n[model error: {exc.__class__.__name__}]"
+        status = getattr(exc, "status_code", "")
+        yield f"\n[model error: {exc.__class__.__name__} {status}: {str(exc)[:300]}]"
     finally:
         db.execute(
             "INSERT INTO provider_records (request_id, attempt, received_ms, first_token_ms, model, prompt_tokens, "

@@ -65,14 +65,14 @@ CONTRACT:
 
 def _call_llm(contract_text: str) -> str:
     if config.LLM_PROVIDER == "openai":
-        from openai import OpenAI
-
-        client = OpenAI(api_key=config.OPENAI_API_KEY)
-        resp = client.chat.completions.create(
-            model=config.LLM_MODEL or "gpt-5-mini",
-            messages=[{"role": "user", "content": PROMPT + contract_text}],
-            response_format={"type": "json_object"},
-        )
+        client = config.openai_client()
+        args = {"model": config.LLM_MODEL or "gpt-5-mini",
+                "messages": [{"role": "user", "content": PROMPT + contract_text}],
+                **config.openai_limit(2000)}
+        try:
+            resp = client.chat.completions.create(response_format={"type": "json_object"}, **args)
+        except Exception:
+            resp = client.chat.completions.create(**args)  # some gateways/models reject response_format
         return resp.choices[0].message.content
 
     import anthropic

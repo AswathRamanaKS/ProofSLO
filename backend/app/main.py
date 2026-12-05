@@ -97,6 +97,15 @@ def checkout(body: CheckoutIn):
         fail(exc)
 
 
+@app.post("/api/subscribe-direct")
+def subscribe_direct(body: CheckoutIn):
+    """Fallback when Stripe Checkout is unavailable for this account."""
+    try:
+        return service.subscribe_direct(body.email)
+    except Exception as exc:
+        fail(exc)
+
+
 @app.post("/api/mock/complete-checkout/{session_id}")
 def mock_complete_checkout(session_id: str):
     """Mock mode only: pretend Stripe sent checkout.session.completed."""

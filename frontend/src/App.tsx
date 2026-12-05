@@ -69,7 +69,19 @@ export default function App() {
     }
   };
 
-  if (!state) return <div className="page">Loading…</div>;
+  if (!state)
+    return (
+      <div className="page">
+        {error ? (
+          <div className="error">
+            Can't reach the backend ({error}). Start it in another terminal:{" "}
+            <code>cd backend</code> then <code>python -m uvicorn app.main:app --reload --port 8000</code>, then refresh.
+          </div>
+        ) : (
+          "Loading…"
+        )}
+      </div>
+    );
 
   return (
     <div className="page">
@@ -232,6 +244,14 @@ function BuyerStep({ state, run, refresh }: { state: any; run: any; refresh: () 
           onClick={() => run("Opening Checkout", async () => { const r = await api("/api/checkout", { email }); window.location.href = r.url; })}
         >
           Subscribe with Stripe Checkout
+        </button>
+        <button
+          className="ghost"
+          disabled={!state.terms || buyer?.status === "active"}
+          title="Use if Stripe refuses Checkout for this account (e.g. an Indian account not yet registered for international payments)"
+          onClick={() => run("Subscribing with the test card", () => api("/api/subscribe-direct", { email }))}
+        >
+          Subscribe with test card (no Checkout)
         </button>
         {buyer && (
           <span className={`badge ${buyer.status === "active" ? "ok" : "warn"}`}>
@@ -455,7 +475,26 @@ function BillingStep({ state, run }: { state: any; run: any }) {
   const active = state.buyer?.status === "active";
   const invoice: Invoice | null = state.last_invoice;
 
+  const [syncing, setSyncing] = useState(false);
   const load = () => run("Loading invoice preview", async () => setBilling(await api("/api/billing")));
+
+  // Stripe aggregates meter events asynchronously (often 1-2 minutes in the sandbox), so after a
+  // settlement keep refreshing the preview quietly until it equals the ledger (up to 3 minutes).
+  const waitForStripe = async () => {
+    setSyncing(true);
+    try {
+      for (let i = 0; i < 36; i++) {
+        await new Promise((r) => setTimeout(r, 5000));
+        const b = await api("/api/billing");
+        setBilling(b);
+        if (b.preview && b.preview.total_cents === Math.round(b.ledger.total_cents)) break;
+      }
+    } catch {
+      /* the manual Refresh button still works */
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   return (
     <section>
@@ -465,7 +504,7 @@ function BillingStep({ state, run }: { state: any; run: any }) {
         ProofSLO's ledger with Stripe's own invoice preview; they must match.
       </p>
       <div className="row">
-        <button disabled={!active} onClick={() => run("Sending meter events", async () => { setLastSettle(await api("/api/settle", {})); setBilling(await api("/api/billing")); })}>
+        <button disabled={!active} onClick={() => run("Sending meter events", async () => { const s = await api("/api/settle", {}); setLastSettle(s); const b = await api("/api/billing"); setBilling(b); if (s.settlement_id && b.preview?.total_cents !== Math.round(b.ledger.total_cents)) waitForStripe(); })}>
           Settle verified usage to Stripe
         </button>
         <button className="ghost" disabled={!active} onClick={load}>Refresh invoice preview</button>
@@ -498,7 +537,11 @@ function BillingStep({ state, run }: { state: any; run: any }) {
             ) : (
               <div className="error">{billing.preview_error}</div>
             )}
-            <div className="muted">Stripe processes meter events asynchronously; refresh if it lags by a few seconds.</div>
+            <div className="muted">
+              {syncing
+                ? "Waiting for Stripe to process the meter events (usually 1–2 minutes); refreshing automatically…"
+                : "Stripe processes meter events asynchronously; refresh if it lags."}
+            </div>
           </div>
         </div>
       )}

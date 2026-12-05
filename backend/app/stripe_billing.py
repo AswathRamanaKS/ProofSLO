@@ -85,6 +85,21 @@ class SandboxStripe:
         )
         return session.url
 
+    def subscribe_direct(self, buyer_id, email):
+        """Fallback when Checkout is unavailable (e.g. an Indian account not yet registered for
+        international payments): create the customer, attach Stripe's test Visa, subscribe."""
+        customer = stripe.Customer.create(
+            email=email or None, name="Atlas Health Analytics (demo buyer)",
+            address={"line1": "1 Market St", "city": "San Francisco", "state": "CA",
+                     "postal_code": "94105", "country": "US"},
+            metadata={"buyer_id": str(buyer_id)},
+        )
+        pm = stripe.PaymentMethod.attach("pm_card_visa", customer=customer.id)
+        stripe.Customer.modify(customer.id, invoice_settings={"default_payment_method": pm.id})
+        sub = stripe.Subscription.create(customer=customer.id, metadata={"buyer_id": str(buyer_id)},
+                                         items=[{"price": item["price_id"]} for item in catalog().values()])
+        return customer.id, sub.id
+
     def record_usage(self, settlement_id, lane_counts, customer_id):
         for lane, count in lane_counts.items():
             if count <= 0:
@@ -101,17 +116,49 @@ class SandboxStripe:
         return _summarise_invoice(inv)
 
     def finalize_and_charge(self, subscription_id):
-        """Close the current period now, finalize its invoice and charge the saved card."""
-        sub = stripe.Subscription.modify(subscription_id, billing_cycle_anchor="now", proration_behavior="none")
-        invoice = stripe.Invoice.retrieve(sub.latest_invoice)
+        """Close the current period now, finalize its invoice and charge the saved card.
+
+        First choice: reset the billing cycle to now, which invoices the usage so far and keeps the
+        subscription running. If Stripe refuses that, cancel with a final invoice (invoice_now) and
+        start a new subscription for the same customer, so the demo can carry on.
+        Every Stripe error names the step that failed."""
+        new_subscription_id = None
+
+        def step(name, call):
+            try:
+                return call()
+            except stripe.StripeError as exc:
+                raise RuntimeError(f"Stripe refused '{name}': {getattr(exc, 'user_message', None) or exc}") from exc
+
+        try:
+            sub = stripe.Subscription.modify(subscription_id, billing_cycle_anchor="now", proration_behavior="none")
+        except stripe.StripeError:
+            sub = step("cancel with final invoice",
+                       lambda: stripe.Subscription.cancel(subscription_id, invoice_now=True, prorate=False))
+            items = [{"price": item["price_id"]} for item in catalog().values()]
+            new_sub = step("start the next subscription",
+                           lambda: stripe.Subscription.create(customer=_id(sub.customer), items=items))
+            new_subscription_id = new_sub.id
+
+        invoice_id = _id(getattr(sub, "latest_invoice", None))
+        if not invoice_id:
+            found = step("find the period's invoice",
+                         lambda: stripe.Invoice.list(subscription=subscription_id, limit=1))
+            invoice_id = found.data[0].id if found.data else None
+        if not invoice_id:
+            raise RuntimeError("Stripe did not create an invoice for this period.")
+
+        invoice = step("retrieve the invoice", lambda: stripe.Invoice.retrieve(invoice_id))
         if invoice.status == "draft":
-            invoice = stripe.Invoice.finalize_invoice(invoice.id)
-        if invoice.status == "open" and invoice.amount_due > 0:
-            invoice = stripe.Invoice.pay(invoice.id)
-        return _summarise_invoice(invoice)
+            invoice = step("finalize the invoice", lambda: stripe.Invoice.finalize_invoice(invoice_id))
+        if invoice.status == "open" and (invoice.amount_due or 0) > 0:
+            invoice = step("charge the saved card", lambda: stripe.Invoice.pay(invoice_id))
+        summary = _summarise_invoice(invoice)
+        summary["new_subscription_id"] = new_subscription_id
+        return summary
 
     def credit_note(self, invoice_id, amount_cents, description):
-        invoice = stripe.Invoice.retrieve(invoice_id)
+        invoice = stripe.Invoice.retrieve(_id(invoice_id))
         params = {
             "invoice": invoice_id,
             "lines": [{"type": "custom_line_item", "description": description,
@@ -136,7 +183,20 @@ def _get(obj, *path):
     return obj
 
 
+def _id(value):
+    """An id string, whether Stripe returned the id or the whole object."""
+    if value is None or isinstance(value, str):
+        return value
+    return getattr(value, "id", None) or (value.get("id") if isinstance(value, dict) else None)
+
+
+def _plain(obj):
+    """Newer stripe-python objects are not dicts; convert them once so .get() works."""
+    return obj.to_dict() if hasattr(obj, "to_dict") else obj
+
+
 def _summarise_invoice(inv):
+    inv = _plain(inv)
     price_to_lane = {v["price_id"]: k for k, v in catalog().items()}
     lines = []
     for line in inv["lines"]["data"]:
@@ -190,6 +250,9 @@ class MockStripe:
                                     "customer": "cus_mock_" + uuid.uuid4().hex[:8],
                                     "subscription": "sub_mock_" + uuid.uuid4().hex[:8]}}}
 
+    def subscribe_direct(self, buyer_id, email):
+        return "cus_mock_" + uuid.uuid4().hex[:8], "sub_mock_" + uuid.uuid4().hex[:8]
+
     def record_usage(self, settlement_id, lane_counts, customer_id):
         s = self._state()
         for lane, count in lane_counts.items():
@@ -219,6 +282,7 @@ class MockStripe:
         s["usage"] = {}
         s["invoices"].append(inv)
         self._save(s)
+        inv["new_subscription_id"] = None
         return inv
 
     def credit_note(self, invoice_id, amount_cents, description):
