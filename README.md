@@ -63,13 +63,14 @@ Tests: `cd backend && python -m pytest -q`
 
 The **Overview** page always shows the next step. The whole demo is about eight clicks:
 
-1. **Setup → Read & lock contract.** One click: AI reads the contract, every rule quotes its clause, clean terms lock with a hash.
-2. **Setup → Subscribe with Stripe.** Pay with the Indian test card `4000 0035 6000 0008`, any future date and CVC, and complete the 3DS prompt.
+1. **Setup → Read contract, then Approve & lock.** AI reads the contract, every rule quotes its clause, a person approves, and the terms lock with a hash. Presets: Chat API, Voice agent, Document extraction (JSON).
+2. **Setup → Subscribe with Stripe.** Pay with the Indian test card `4000 0035 6000 0008`, any future date and CVC, and complete the 3DS prompt. (*Subscribe without Checkout* creates the buyer by API with no card; the buyer then pays the invoice on Stripe's hosted page.)
 3. **Traffic → Normal → Send.** Everything is on time. Then pick *Slow buyer network* and send: "Buyer's network, no change". Then *Slow provider* and send: requests are repriced into slower lanes, with a plain-language summary.
 4. **Traffic → Try one real AI request.** A real model is timed by the provider, the browser and a probe, and billed by the same rules.
 5. **Billing → Bill usage.** Usage goes to Stripe; the page waits until Stripe's preview matches our ledger.
-6. **Billing → Charge invoice.** The test card is charged. *Test a late correction* issues a credit note.
-7. **Overview.** The bold box shows how much the buyer saved, with charts of how every request was decided.
+6. **Billing → Charge invoice.** The test card is charged, or *Approve payment in Stripe* appears (Indian e-mandate rule). *Test a late correction* issues a credit note; *Test a declined card* shows a real Stripe decline.
+7. **Promises** lists every promise with its quote, check, consequence and status. **Activity → Disputes** lets a person resolve a disputed request.
+8. **Overview.** The bold box shows how much the buyer saved, with charts of how every request was decided.
 
 ## Project layout
 
@@ -85,13 +86,13 @@ backend/app/
   live.py           one real AI request: provider proxy, probe, buyer report
   service.py        the flow, step by step
   main.py           FastAPI routes
-backend/sample_contracts/  sample speed addendum
+backend/sample_contracts/  chat, voice agent and document extraction addenda
 frontend/src/App.tsx       the dashboard
 ```
 
 ## Correctness check
 
-Speed is the first promise ProofSLO proves; the pipeline traces any call (what went in, what came out, the timings) and checks mechanical promises. Today: an **empty or cut-off answer is not billed**, but only when the buyer's own check and the provider's log both say it failed. One side alone is a dispute, billed normally (same trust rule as speed). Try the *Broken answers* scenario on the Traffic page, or tick *Cut the answer off* on the live request.
+Speed is the first promise ProofSLO proves; the pipeline traces any call (what went in, what came out, the timings) and checks mechanical promises. Today: an **empty or cut-off answer is not billed**, nor **invalid JSON when JSON was asked for** (document contract, *Ask for JSON* on the live request), but only when the buyer's own check and the provider's log both say it failed. One side alone is a dispute, billed normally (same trust rule as speed). Try the *Broken answers* scenario on the Traffic page, or tick *Cut the answer off* on the live request.
 
 Subjective quality ("was the answer good?") is deliberately not decided by AI: it can raise a flag for review, but code decides the money.
 

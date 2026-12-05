@@ -217,6 +217,8 @@ proofslo test --policy clinic-support-bot --target https://api.myapp.com/chat
 - New closing line: *"Speed and usable answers are the first two promises. The same engine checks any promise an AI app makes, and you pay only for the ones that were kept."*
 - One extra slide: the policy example (section 3) and the pricing layers (section 7).
 
+**Built for the demo (5 Dec):** the closing line is on the new *Promises* page, along with a thin Phase 1 slice: each promise with its quote, a versioned check id, its consequence and a status from verified traffic; the valid-JSON check; a human approval step before locking; and a disputes queue that a person resolves. SDKs, the test runner, the sandbox and admin-approved checks (Phases 2 and 3) are not built.
+
 ### Phase 1: the engine (about 2 weeks)
 1. Promise and policy schema; multi-document extraction with quote checks; policy approval and hash lock.
 2. Check registry; port speed and empty/cut-off with their tests.

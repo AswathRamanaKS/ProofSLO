@@ -13,6 +13,8 @@ type Rules = {
   maintenance_windows: { day: string; start_utc: string; end_utc: string; quote: string }[];
   exclude_rate_limited: boolean;
   exclude_buyer_network: boolean;
+  exclude_failed_output?: boolean;
+  exclude_invalid_json?: boolean;
   extracted_by: string;
 };
 type InvoiceLine = { lane: string; quantity: number; amount_cents: number };
@@ -26,6 +28,7 @@ export const DECISION_LABEL: Record<string, string> = {
   disputed: "Disputed",
   excluded: "Excluded",
   failed_check: "Bad answer, not billed",
+  resolved: "Resolved by a person",
 };
 
 // ================================================================ Setup: contract + subscribe
@@ -43,32 +46,63 @@ function ContractPanel({ state, run }: { state: any; run: Run }) {
   const [text, setText] = useState("");
   const [problems, setProblems] = useState<string[]>([]);
   const [draft, setDraft] = useState<Rules | null>(null);
+  const [needsApproval, setNeedsApproval] = useState(true);
+  const [presets, setPresets] = useState<{ key: string; label: string }[]>([]);
   const terms = state.terms;
 
   useEffect(() => {
     if (!text) api("/api/contract/sample").then((r) => setText(r.text));
   }, [text]);
+  useEffect(() => { api("/api/contract/presets").then(setPresets).catch(() => setPresets([])); }, []);
 
-  // One click: AI reads the contract, the code checks every quote, and clean terms are locked right away.
-  const readAndLock = () =>
+  const loadPreset = (key: string) =>
+    run("Loading the contract", async () => {
+      const r = await api(`/api/contract/sample?preset=${encodeURIComponent(key)}`);
+      setText(r.text); setDraft(null); setProblems([]);
+    });
+
+  const lock = (rules: Rules) =>
+    run("Locking the terms", async () => {
+      await api("/api/contract/lock", { text, rules });
+      setProblems([]); setDraft(null);
+    });
+
+  // AI reads the contract and the code checks every quote. With approval on, a person reviews the
+  // rules and locks them; with it off, clean terms lock right away.
+  const read = () =>
     run("Reading the contract", async () => {
       const d = await api("/api/contract/extract", { text });
-      if (d.problems.length > 0) { setProblems(d.problems); setDraft(d.rules); return; }
-      await api("/api/contract/lock", { text, rules: d.rules });
-      setProblems([]); setDraft(null);
+      setProblems(d.problems); setDraft(d.rules);
+      if (d.problems.length === 0 && !needsApproval) {
+        await api("/api/contract/lock", { text, rules: d.rules });
+        setDraft(null);
+      }
     });
 
   return (
     <section id="contract">
       <h2>Contract <span className="tag">AI</span></h2>
-      <p className="hint">AI reads the signed speed contract into billing rules. Every rule must quote its clause, and the quote is checked against the contract.</p>
+      <p className="hint">AI reads the signed contract into billing rules. Every rule must quote its clause, and the quote is checked against the contract. A person approves before anything is locked.</p>
       <div className="row">
-        <button className={terms ? "ghost" : ""} onClick={readAndLock}>{terms ? "Read again" : "Read & lock contract"}</button>
-        {terms && <span className="status ok">Locked · <span className="mono">{terms.terms_hash.slice(0, 10)}…</span></span>}
+        <button className={terms && !draft ? "ghost" : ""} onClick={read}>{terms ? "Read again" : "Read contract"}</button>
+        {draft && problems.length === 0 && needsApproval && (
+          <button onClick={() => lock(draft)}>Approve &amp; lock</button>
+        )}
+        <label className="muted-inline">
+          <input type="checkbox" checked={needsApproval} onChange={(e) => setNeedsApproval(e.target.checked)} /> A person approves before locking
+        </label>
+        {terms && !draft && <span className="status ok">Locked · <span className="mono">{terms.terms_hash.slice(0, 10)}…</span></span>}
+        {draft && problems.length === 0 && needsApproval && <span className="status warn">Read, not locked yet: review the rules</span>}
       </div>
+      {presets.length > 1 && (
+        <div className="row">
+          <span className="muted-inline">Contract:</span>
+          {presets.map((p) => <button key={p.key} className="ghost" onClick={() => loadPreset(p.key)}>{p.label}</button>)}
+        </div>
+      )}
 
-      {problems.length > 0 && draft && <RulesView rules={draft} problems={problems} />}
-      {problems.length === 0 && terms && <RulesView rules={terms.rules} problems={[]} />}
+      {draft && <RulesView rules={draft} problems={problems} />}
+      {!draft && terms && <RulesView rules={terms.rules} problems={[]} />}
 
       <details>
         <summary>Contract text <span className="muted-inline">edit it to try your own numbers</span></summary>
@@ -109,6 +143,10 @@ function RulesView({ rules, problems }: { rules: Rules; problems: string[] }) {
           rules.exclude_rate_limited && "the customer's rate limit",
           rules.exclude_buyer_network && "the customer's own network",
         ].filter(Boolean).join(", ") || "nothing"}
+        {(rules.exclude_failed_output || rules.exclude_invalid_json) && <> · Not billed: {[
+          rules.exclude_failed_output && "empty or cut-off answers",
+          rules.exclude_invalid_json && "invalid JSON when JSON was asked for",
+        ].filter(Boolean).join(", ")} (both sides must agree)</>}
       </div>
       {problems.length > 0 && <div className="error">Not locked: {problems.join("; ")}</div>}
     </div>
@@ -156,6 +194,16 @@ function SubscribePanel({ state, run, refresh }: { state: any; run: Run; refresh
             })}
           >
             Subscribe with Stripe
+          </button>
+          <button
+            className="ghost"
+            title="No card is saved now: the buyer pays the invoice on Stripe's own page when it is charged."
+            onClick={() => run("Subscribing without Checkout", async () => {
+              await ensureLocked(!!state.terms);
+              await api("/api/subscribe-direct", { email });
+            })}
+          >
+            Subscribe without Checkout
           </button>
           {returned === "success" && <span className="status warn">Waiting for Stripe to confirm…</span>}
         </div>
@@ -255,6 +303,13 @@ function TrafficPanel({ state, run }: { state: any; run: Run }) {
   );
 }
 
+// When the request asked for JSON, the buyer's SDK checks the reply parses (a ```json fence is allowed).
+const isValidJson = (text: string) => {
+  let t = text.trim();
+  if (t.startsWith("```")) t = t.slice(t.indexOf("\n") + 1, t.lastIndexOf("```"));
+  try { JSON.parse(t); return true; } catch { return false; }
+};
+
 // The buyer's own mechanical check of what arrived: something came back, it is not an error, and it was not cut off mid-sentence.
 const isGoodAnswer = (text: string) => {
   const t = text.trim();
@@ -265,6 +320,7 @@ function LivePanel({ state }: { state: any }) {
   const [prompt, setPrompt] = useState("In two sentences, why do interactive AI products care about time to first token?");
   const [slow, setSlow] = useState(false);
   const [cut, setCut] = useState(false);
+  const [asJson, setAsJson] = useState(false);
   const [answer, setAnswer] = useState("");
   const [result, setResult] = useState<any>(null);
   const [status, setStatus] = useState("");
@@ -281,7 +337,11 @@ function LivePanel({ state }: { state: any }) {
       const res = await fetch("/api/live/request", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ request_id: requestId, prompt, provider_delay_ms: slow ? 3500 : 0, break_output: cut }),
+        body: JSON.stringify({
+          request_id: requestId,
+          prompt: asJson ? `${prompt}\n\nReply with only a JSON object with the keys "answer" and "confidence". No other text.` : prompt,
+          provider_delay_ms: slow ? 3500 : 0, break_output: cut, json_required: asJson,
+        }),
       });
       if (!res.ok || !res.body) throw new Error((await res.json().catch(() => ({}))).detail || "Request failed");
       const reader = res.body.getReader();
@@ -295,7 +355,7 @@ function LivePanel({ state }: { state: any }) {
         setAnswer((a) => a + chunk);
       }
       setStatus("Checking all three clocks…");
-      setResult(await api("/api/live/report", { request_id: requestId, sent_ms: sent, first_token_ms: first, output_ok: isGoodAnswer(full) }));
+      setResult(await api("/api/live/report", { request_id: requestId, sent_ms: sent, first_token_ms: first, output_ok: asJson ? !full.includes("[model error") && isValidJson(full) : isGoodAnswer(full) }));
       setStatus("");
     } catch (e: any) {
       setError(e.message);
@@ -313,6 +373,9 @@ function LivePanel({ state }: { state: any }) {
         <input className="grow" value={prompt} onChange={(e) => setPrompt(e.target.value)} aria-label="Prompt" />
         <label className="check"><input type="checkbox" checked={slow} onChange={(e) => setSlow(e.target.checked)} /> Slow provider</label>
         <label className="check"><input type="checkbox" checked={cut} onChange={(e) => setCut(e.target.checked)} /> Cut the answer off</label>
+        <label className="check" title="Both sides check the reply is valid JSON; a contract with a JSON clause does not bill invalid replies">
+          <input type="checkbox" checked={asJson} onChange={(e) => setAsJson(e.target.checked)} /> Ask for JSON
+        </label>
         <button disabled={!state.terms || !!status} onClick={send}>Send</button>
       </div>
       {status && <p className="muted"><span className="pulse inline" /> {status}</p>}
@@ -382,6 +445,8 @@ export function BillingPage({ state, run, go, refresh }: { state: any; run: Run;
     });
 
   const lateCorrection = () => run("Applying a late correction", async () => { await api("/api/late-correction", {}); });
+  const [declined, setDeclined] = useState("");
+  const declinedCard = () => run("Trying a declined card", async () => { setDeclined((await api("/api/test-declined-card", {})).message); });
 
   const hasOpen = !!billing && billing.ledger.lines.length > 0;
 
@@ -400,8 +465,12 @@ export function BillingPage({ state, run, go, refresh }: { state: any; run: Run;
           <button disabled={!hasOpen || !matches} onClick={charge}>Charge invoice</button>
           {waiting && <span className="status warn">Waiting for Stripe to count the usage…</span>}
           {matches && !invoice && <span className="status ok">Stripe matches our numbers</span>}
+          <button className="ghost" title="Stripe's always-declined test card: Stripe refuses it for real, the app records the failure" onClick={declinedCard}>
+            Test a declined card
+          </button>
         </div>
       )}
+      {declined && <div className="notice"><p><b>Payment failure test:</b> {declined}. The buyer's subscription and working card are unchanged.</p></div>}
 
       {billing && hasOpen && (
         <div className="two">
@@ -423,8 +492,9 @@ export function BillingPage({ state, run, go, refresh }: { state: any; run: Run;
           {invoice.status === "open" && (
             <div className="notice">
               <p>
-                The card needs the cardholder to approve this payment (an Indian bank rule for recurring charges).
-                Approve it in Stripe; this page updates by itself when Stripe confirms.
+                The buyer approves this payment on Stripe's invoice page (Indian bank rules need the cardholder to
+                approve recurring charges; use test card 4000 0035 6000 0008 and complete the test 3D Secure step).
+                This page updates by itself when Stripe confirms.
               </p>
               {invoice.hosted_invoice_url && (
                 <a className="btn" href={invoice.hosted_invoice_url} target="_blank" rel="noreferrer">Approve payment in Stripe</a>

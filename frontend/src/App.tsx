@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, setCurrency } from "./api";
-import { Activity, HowItWorks, Overview } from "./pages";
+import { Activity, HowItWorks, Overview, Promises } from "./pages";
 import { BillingPage, SetupPage, TrafficPage } from "./flow";
 
 export default function App() {
@@ -53,7 +53,8 @@ export default function App() {
       {page === "setup" && <SetupPage state={state} run={run} refresh={refresh} />}
       {page === "traffic" && <TrafficPage state={state} run={run} />}
       {page === "billing" && <BillingPage state={state} run={run} go={go} refresh={refresh} />}
-      {page === "activity" && <Activity state={state} />}
+      {page === "promises" && <Promises state={state} go={go} />}
+        {page === "activity" && <Activity state={state} run={run} />}
       {page === "how" && <HowItWorks go={go} />}
     </div>
   );
@@ -81,6 +82,7 @@ const PAGES: NavItem[] = [
   { id: "setup", label: "Setup", n: "1", group: 1 },
   { id: "traffic", label: "Traffic", n: "2", group: 1 },
   { id: "billing", label: "Billing", n: "3", group: 1 },
+  { id: "promises", label: "Promises", group: 2 },
   { id: "activity", label: "Activity", group: 2 },
   { id: "how", label: "How it works", group: 2 },
 ];

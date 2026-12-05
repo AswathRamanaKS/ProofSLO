@@ -29,7 +29,7 @@ Run these in order. Tick each only after seeing it work.
 - [ ] *Billing → Bill usage*: Stripe's total **matches** our ledger (allow 30 to 40 seconds).
 - [ ] *Billing → Charge invoice*: either the charge succeeds, or **Approve payment in Stripe** appears; after approving, the page flips to **paid** by itself.
 - [ ] *Late correction → credit note* creates a credit note visible in the Stripe Dashboard. *(Never tested against Stripe yet.)*
-- [ ] A **failed payment** case has been shown at least once, as the Stripe guide asks. *(No trigger button yet. See P1.)*
+- [ ] A **failed payment** case has been shown at least once, as the Stripe guide asks: *Billing → Test a declined card*.
 - [ ] **Load sample data** fills every Overview chart from a clean reset.
 - [ ] A **backup video** of the whole run exists.
 
@@ -65,12 +65,13 @@ Keep each moment to one sentence of speech and one click.
 4. **Rehearse the 3-minute run twice** with a stopwatch, once on the venue network if possible.
 5. **Backup video** and a **screenshots folder** (no keys in any frame).
 
-### P1: strong upgrades if time allows (each about 1 to 3 hours)
-1. **Failure demo button** ("Simulate a declined card"), so the Stripe guide's failure case is shown on purpose.
-2. **Second contract preset** (voice agent: time to first audio, or document processing: turnaround per page). Proves "any AI service" visually, not just in words.
-3. **One more mechanical check**: valid JSON or required fields present. Same pattern as the empty/cut-off check, so cheap to add.
-4. **Disputes list** on the Activity page: every disputed request, the AI's suggested cause, a "resolve" action that issues a credit note.
-5. **Human approval toggle** before the contract locks (some judges will ask "who confirms the AI's reading?").
+### P1: strong upgrades (all built on 5 Dec)
+1. ✅ **Declined-card button**: *Billing → Test a declined card* attaches Stripe's `pm_card_chargeDeclined`; Stripe refuses it for real and the app records `payment_failed` in Activity.
+2. ✅ **Contract presets**: *Setup* has Chat API, Voice agent (time to first audio) and Document extraction (JSON output). Each locks with verified quotes.
+3. ✅ **Valid-JSON check**: the document contract's clause 3.5 turns it on; *Ask for JSON* on the live request checks the reply on both sides (invalid on both = not billed, one side = dispute).
+4. ✅ **Disputes list** on Activity: each disputed request with its three timings and a resolve-by-lane action. A resolution only lowers the price; after the invoice it becomes a credit note.
+5. ✅ **Human approval**: *Read contract* then *Approve & lock* (the checkbox "A person approves before locking" is on by default).
+6. ✅ **Promises page** (a thin slice of COMPLIANCE_PLAN Phase 1): every promise, its quote, its versioned check (`latency.first_token@v1`, `output.valid_json@v1`…), its consequence and its status.
 
 ### P2: roadmap, to be said not shown
 Tracing proxy and OpenTelemetry exporter, signed trace records, per-request meter events, USD and other currencies, buyer portal, accuracy probes with known answers. (See ROADMAP section 3.)

@@ -180,3 +180,53 @@ def test_broken_answers_in_a_batch_are_left_off_the_bill():
     # default traffic has no broken answers, so nothing else changes
     clean = service.run_batch(40, seed=5)
     assert "failed_check" not in clean["decision_counts"]
+
+
+def test_every_contract_preset_locks_with_verified_quotes():
+    folder = Path(__file__).parent.parent / "sample_contracts"
+    for name in ("nimbus_inference_msa.md", "voice_agent_msa.md", "document_extraction_msa.md"):
+        text = (folder / name).read_text(encoding="utf-8")
+        r, problems = extract_rules(text)
+        assert problems == [], (name, problems)
+        assert len(r.lanes) == 3 and r.lanes[-1].max_ttft_ms is None
+    doc, _ = extract_rules((folder / "document_extraction_msa.md").read_text(encoding="utf-8"))
+    assert doc.exclude_invalid_json and doc.purchased_lane == "priority"
+
+
+def test_invalid_json_needs_both_sides():
+    from app import live
+    assert live.valid_json('{"a": 1}') and live.valid_json('```json\n{"a": 1}\n```')
+    assert not live.valid_json("Sure! Here is the JSON: {a: 1}")
+    r = {"exclude_invalid_json": True, "maintenance_windows": []}
+    th = [("fast", 1000), ("standard", 3000), ("slow", None)]
+    both = rules.decide(r, th, "fast", 500, 520, 510, None, False, provider_output_ok=False, buyer_output_ok=False)
+    one = rules.decide(r, th, "fast", 500, 520, 510, None, False, provider_output_ok=True, buyer_output_ok=False)
+    assert both[0] == "failed_check" and both[2] == "none"
+    assert one[0] == "disputed" and one[2] == "fast"
+
+
+def test_dispute_resolution_and_promises_and_declined_card():
+    import pytest
+    from app import db, service
+    db.init()
+    db.reset_demo_data()
+    service.lock_terms(CONTRACT, locked_rules())
+    service.subscribe_direct("buyer@example.com")
+    service.run_batch(60, seed=5)
+    db.execute("UPDATE decisions SET decision='disputed', billed_lane='fast' WHERE request_id=("
+               "SELECT request_id FROM decisions ORDER BY request_id LIMIT 1)")
+    target = service.disputes()[0]
+    with pytest.raises(ValueError):
+        service.resolve_dispute(target["request_id"], "nope")
+    out = service.resolve_dispute(target["request_id"], "standard")      # not settled yet: re-billed directly
+    assert out["billed_lane"] == "standard" and out["credit_note"] is None
+    assert db.one("SELECT decision FROM decisions WHERE request_id=?", (target["request_id"],))["decision"] == "resolved"
+    with pytest.raises(ValueError):
+        service.resolve_dispute(target["request_id"], "slow")            # already resolved
+
+    p = service.promises()
+    ids = [x["id"] for x in p["promises"]]
+    assert ids[0] == "speed" and "usable-answer" in ids and p["resolved"] == 1
+    assert all(x["quote"] for x in p["promises"])
+
+    assert "declined" in service.simulate_declined_card()["message"]

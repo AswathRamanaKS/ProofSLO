@@ -24,7 +24,8 @@ DECISIONS = {
     "buyer_network": "Only the buyer saw it slow: buyer's network, no change",
     "disputed": "Sources disagree or data is missing: billed in purchased lane, flagged",
     "excluded": "Contract exclusion: billed in purchased lane",
-    "failed_check": "Empty or cut-off answer confirmed by both sides: not billed",
+    "failed_check": "Broken answer (empty, cut off or invalid JSON) confirmed by both sides: not billed",
+    "resolved": "Disputed request resolved by a person",
 }
 
 
@@ -55,12 +56,14 @@ def decide(rules, thresholds, purchased_lane, provider_ttft, buyer_ttft, probe_t
     if received_ms is not None and in_maintenance(received_ms, rules.get("maintenance_windows", [])):
         return "excluded", None, purchased_lane, "Scheduled maintenance window (contract exclusion)"
 
-    # Correctness check (mechanical): an empty or cut-off answer is not billed, but only when the buyer's
-    # own check AND the provider's log both say it failed. One side alone is a dispute, billed normally.
-    if rules.get("exclude_failed_output"):
+    # Correctness checks (mechanical): an empty or cut-off answer, or invalid JSON where JSON was asked
+    # for, is not billed, but only when the buyer's own check AND the provider's log both say it failed.
+    # One side alone is a dispute, billed normally.
+    if rules.get("exclude_failed_output") or rules.get("exclude_invalid_json"):
         if not provider_output_ok and not buyer_output_ok:
             return "failed_check", None, "none", (
-                "Empty or cut-off answer, confirmed by the buyer's SDK and the provider's log: not billed")
+                "Broken answer (empty, cut off or invalid JSON), confirmed by the buyer's SDK and the provider's log: "
+                "not billed")
         if provider_output_ok != buyer_output_ok:
             return "disputed", None, purchased_lane, (
                 "The buyer's check and the provider's log disagree about the answer: billed normally, flagged")

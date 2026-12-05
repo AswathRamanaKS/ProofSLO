@@ -8,6 +8,7 @@ small reference request to the same model. Then the fixed rules decide the lane.
 
 With no LLM key, a simulated model streams fake tokens so the flow still runs.
 """
+import json
 import threading
 import time
 
@@ -83,8 +84,21 @@ def _probe(request_id, delay_ms):
                (started, "live-probe:" + request_id, ttft, "live"))
 
 
-def provider_stream(request_id, prompt, provider_delay_ms=0, break_output=False):
-    """The provider side. Streams the answer and logs its own timestamps."""
+def valid_json(text):
+    """True if the answer parses as JSON (a ```json fence around it is allowed)."""
+    body = text.strip()
+    if body.startswith("```"):
+        body = body.split("\n", 1)[-1].rsplit("```", 1)[0]
+    try:
+        json.loads(body)
+        return True
+    except ValueError:
+        return False
+
+
+def provider_stream(request_id, prompt, provider_delay_ms=0, break_output=False, json_required=False):
+    """The provider side. Streams the answer and logs its own timestamps. When the request asked for
+    JSON, the provider's own log also records whether the answer parsed."""
     received = now_ms()
     threading.Thread(target=_probe, args=(request_id, provider_delay_ms), daemon=True).start()
 
@@ -92,10 +106,12 @@ def provider_stream(request_id, prompt, provider_delay_ms=0, break_output=False)
     first_token = None
     failed = False
     sent_chunks = 0
+    text = []
     try:
         for chunk in stream_tokens(prompt):
             if first_token is None:
                 first_token = now_ms()
+            text.append(chunk)
             yield chunk
             sent_chunks += 1
             if break_output and sent_chunks >= 4:
@@ -109,7 +125,8 @@ def provider_stream(request_id, prompt, provider_delay_ms=0, break_output=False)
             "INSERT INTO provider_records (request_id, attempt, received_ms, first_token_ms, model, prompt_tokens, "
             "cached, rate_limited, batch_id, output_ok) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (request_id, 1, received, first_token, model_name(), max(1, len(prompt) // 4), 0, 0, "live",
-             int(first_token is not None and not failed and not break_output)))
+             int(first_token is not None and not failed and not break_output
+                 and (not json_required or valid_json("".join(text))))))
 
 
 def buyer_report(terms, request_id, sent_ms, first_token_ms, output_ok=True):

@@ -51,9 +51,22 @@ def reset():
 # ------------------------------------------------------------------ 1. contract → rules (AI)
 
 
+CONTRACT_PRESETS = {
+    "chat": ("Chat API (speed lanes)", "nimbus_inference_msa.md"),
+    "voice": ("Voice agent (time to first audio)", "voice_agent_msa.md"),
+    "documents": ("Document extraction (JSON output)", "document_extraction_msa.md"),
+}
+
+
+@app.get("/api/contract/presets")
+def contract_presets():
+    return [{"key": k, "label": label} for k, (label, _) in CONTRACT_PRESETS.items()]
+
+
 @app.get("/api/contract/sample")
-def sample_contract():
-    return {"text": SAMPLE_CONTRACT.read_text()}
+def sample_contract(preset: str = "chat"):
+    _, filename = CONTRACT_PRESETS.get(preset, CONTRACT_PRESETS["chat"])
+    return {"text": (SAMPLE_CONTRACT.parent / filename).read_text(encoding="utf-8")}
 
 
 class ContractIn(BaseModel):
@@ -177,6 +190,7 @@ class LiveIn(BaseModel):
     prompt: str
     provider_delay_ms: int = 0
     break_output: bool = False
+    json_required: bool = False
 
 
 @app.post("/api/live/request")
@@ -186,7 +200,7 @@ def live_request(body: LiveIn):
         raise HTTPException(400, "Lock the contract terms first.")
     return StreamingResponse(
         live.provider_stream(body.request_id, body.prompt[:4000], max(0, min(body.provider_delay_ms, 10000)),
-                             body.break_output),
+                             body.break_output, body.json_required),
         media_type="text/plain; charset=utf-8",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -209,6 +223,39 @@ def live_report(body: LiveReportIn):
 
 
 # ------------------------------------------------------------------ 4. billing
+
+
+# ------------------------------------------------------------------ disputes (a person decides)
+
+
+@app.get("/api/promises")
+def get_promises():
+    return service.promises()
+
+
+@app.get("/api/disputes")
+def disputes():
+    return service.disputes()
+
+
+class ResolveIn(BaseModel):
+    lane: str
+
+
+@app.post("/api/disputes/{request_id}/resolve")
+def resolve_dispute(request_id: str, body: ResolveIn):
+    try:
+        return service.resolve_dispute(request_id, body.lane)
+    except Exception as exc:
+        fail(exc)
+
+
+@app.post("/api/test-declined-card")
+def test_declined_card():
+    try:
+        return service.simulate_declined_card()
+    except Exception as exc:
+        fail(exc)
 
 
 @app.post("/api/settle")

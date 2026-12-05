@@ -86,18 +86,26 @@ class SandboxStripe:
         return session.url
 
     def subscribe_direct(self, buyer_id, email):
-        """Fallback when Checkout is unavailable (e.g. an Indian account not yet registered for
-        international payments): create the customer, attach Stripe's test Visa, subscribe."""
+        """Fallback without Checkout. INR prices: an Indian buyer with no saved card (Indian cards can't be
+        attached without 3DS), who pays the invoice on Stripe's hosted page at Charge time. Other
+        currencies: a US buyer with Stripe's test Visa attached."""
+        items = list(catalog().values())
+        domestic = stripe.Price.retrieve(items[0]["price_id"]).currency == "inr"
+        address = ({"line1": "1 MG Road", "city": "Bengaluru", "state": "KA", "postal_code": "560001", "country": "IN"}
+                   if domestic else
+                   {"line1": "1 Market St", "city": "San Francisco", "state": "CA", "postal_code": "94105", "country": "US"})
         customer = stripe.Customer.create(
-            email=email or None, name="Atlas Health Analytics (demo buyer)",
-            address={"line1": "1 Market St", "city": "San Francisco", "state": "CA",
-                     "postal_code": "94105", "country": "US"},
+            email=email or None, name="Atlas Health Analytics (demo buyer)", address=address,
             metadata={"buyer_id": str(buyer_id)},
         )
-        pm = stripe.PaymentMethod.attach("pm_card_visa", customer=customer.id)
-        stripe.Customer.modify(customer.id, invoice_settings={"default_payment_method": pm.id})
+        if not domestic:
+            pm = stripe.PaymentMethod.attach("pm_card_visa", customer=customer.id)
+            stripe.Customer.modify(customer.id, invoice_settings={"default_payment_method": pm.id})
+        # No card on file for the Indian buyer, so Stripe sends the invoice to be paid on its hosted page
+        # (charge_automatically would refuse to close the period without a card).
+        collect = {"collection_method": "send_invoice", "days_until_due": 7} if domestic else {}
         sub = stripe.Subscription.create(customer=customer.id, metadata={"buyer_id": str(buyer_id)},
-                                         items=[{"price": item["price_id"]} for item in catalog().values()])
+                                         items=[{"price": item["price_id"]} for item in items], **collect)
         return customer.id, sub.id
 
     def record_usage(self, settlement_id, lane_counts, customer_id):
@@ -131,6 +139,12 @@ class SandboxStripe:
         if waiting:
             return _with_action(waiting[0])
 
+        # No card saved (no-Checkout Indian buyer): Stripe cannot charge automatically, so send the invoice instead.
+        sub = stripe.Subscription.retrieve(subscription_id, expand=["customer"])
+        has_card = sub.default_payment_method or sub.customer.invoice_settings.default_payment_method
+        if sub.collection_method == "charge_automatically" and not has_card:
+            stripe.Subscription.modify(subscription_id, collection_method="send_invoice", days_until_due=7)
+
         # Pinned: with the newest API version this anchor reset is rejected ("Invalid object").
         sub = stripe.Subscription.modify(subscription_id, billing_cycle_anchor="now", proration_behavior="none",
                                          stripe_version="2025-03-31.basil")
@@ -145,13 +159,18 @@ class SandboxStripe:
         invoice = stripe.Invoice.retrieve(invoice_id)
         if invoice.status == "draft":
             invoice = stripe.Invoice.finalize_invoice(invoice.id)
-        if invoice.status == "open" and invoice.amount_due > 0:
+        if invoice.status == "open" and invoice.amount_due > 0 and invoice.collection_method == "charge_automatically":
             try:
                 invoice = stripe.Invoice.pay(invoice.id)
             except stripe.StripeError as exc:
-                if "additional action" not in str(exc):
+                # Card needs the cardholder's approval, or no card saved yet (no-Checkout path):
+                # the invoice stays open and the buyer pays it on Stripe's hosted page.
+                message = str(exc).lower()
+                no_card = getattr(exc, "code", None) == "missing" or "no attached payment source" in message \
+                    or "default_payment_method" in message
+                if "additional action" not in message and not no_card:
                     raise
-                invoice = stripe.Invoice.retrieve(invoice.id)  # stays open: the cardholder approves it in Stripe
+                invoice = stripe.Invoice.retrieve(invoice.id)
         return _with_action(invoice)
 
     def credit_note(self, invoice_id, amount_cents, description):
@@ -170,6 +189,13 @@ class SandboxStripe:
 
     def parse_webhook(self, payload: bytes, signature: str):
         return stripe.Webhook.construct_event(payload, signature, config.STRIPE_WEBHOOK_SECRET)
+
+    def try_declined_card(self, customer_id):
+        try:
+            stripe.PaymentMethod.attach("pm_card_chargeDeclined", customer=customer_id)
+        except stripe.CardError as exc:
+            return f"Stripe declined the card ({exc.code}): {str(exc.user_message or exc).rstrip('.')}"
+        return "Stripe accepted the card (unexpected for the declined test card)."
 
 
 def _get(obj, *path):
@@ -290,6 +316,9 @@ class MockStripe:
         self._save(s)
         inv["new_subscription_id"] = None
         return inv
+
+    def try_declined_card(self, customer_id):
+        return "Stripe declined the card (card_declined): Your card was declined (offline mock)"
 
     def credit_note(self, invoice_id, amount_cents, description):
         return {"id": "cn_mock_" + uuid.uuid4().hex[:8], "amount": int(round(amount_cents)), "status": "issued"}

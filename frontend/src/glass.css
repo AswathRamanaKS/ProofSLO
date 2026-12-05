@@ -150,6 +150,7 @@ button.ghost { background: var(--glass); -webkit-backdrop-filter: blur(10px); ba
 .status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c-other); }
 .status.ok::before { background: var(--ok); }
 .status.warn::before { background: var(--warn); }
+.status.bad::before { background: var(--bad); }
 .menu .seg button { height: 32px; padding: 0 14px; }
 
 @media (max-width: 760px) {

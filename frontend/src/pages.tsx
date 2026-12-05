@@ -321,7 +321,8 @@ export function HowItWorks({ go }: { go: (p: string) => void }) {
             <tr><td>Only the buyer saw it slow</td><td>Buyer's network</td><td>The purchased lane, no change</td></tr>
             <tr><td>Sources disagree, or one is missing</td><td>Disputed, flagged</td><td>The purchased lane</td></tr>
             <tr><td>Maintenance window or customer rate limit</td><td>Excluded</td><td>The purchased lane</td></tr>
-            <tr><td>Empty or cut-off answer, confirmed by both sides</td><td>Bad answer</td><td>Not billed</td></tr>
+            <tr><td>Empty, cut-off or invalid-JSON answer, confirmed by both sides</td><td>Bad answer</td><td>Not billed</td></tr>
+            <tr><td>A disputed request a person has reviewed</td><td>Resolved</td><td>The lane the person chose (only ever lower)</td></tr>
             <tr><td>Inside the lane limit</td><td>On time</td><td>The purchased lane</td></tr>
           </tbody>
         </table>
@@ -360,11 +361,12 @@ export function HowItWorks({ go }: { go: (p: string) => void }) {
 
 // ---------------------------------------------------------------- activity
 
-export function Activity({ state }: { state: any }) {
+export function Activity({ state, run }: { state: any; run: (label: string, fn: () => Promise<void>) => Promise<void> }) {
   const a = useAnalytics(state);
   const events: any[] = state.events ?? [];
   return (
     <>
+      <Disputes state={state} run={run} />
       <section>
         <h2>Stripe webhooks received</h2>
         <p className="hint">Events Stripe sent to this app. Each is signature-checked and handled once.</p>
@@ -404,6 +406,96 @@ export function Activity({ state }: { state: any }) {
               ))}</tbody>
             </table>
           )}
+      </section>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- disputes: a person decides
+
+function Disputes({ state, run }: { state: any; run: (label: string, fn: () => Promise<void>) => Promise<void> }) {
+  const [rows, setRows] = useState<any[]>([]);
+  const lanes: { name: string }[] = state.terms?.rules?.lanes ?? [];
+  const load = () => api("/api/disputes").then(setRows).catch(() => setRows([]));
+  useEffect(() => { load(); }, [state]);
+  const resolve = (id: string, lane: string) =>
+    run("Resolving the dispute", async () => { await api(`/api/disputes/${encodeURIComponent(id)}/resolve`, { lane }); await load(); });
+  const open = rows.filter((r) => r.decision === "disputed");
+  return (
+    <section>
+      <h2>Disputes <span className="tag">a person decides</span></h2>
+      <p className="hint">
+        Requests the rules could not decide: the sources disagree or one is missing. They are billed in the purchased lane
+        until a person picks a lane. A resolution can only lower the price; after the invoice it becomes a credit note.
+      </p>
+      {rows.length === 0 ? <p className="muted">No disputes. Send traffic to see some.</p> : (
+        <table>
+          <thead><tr><th>Request</th><th>Provider · buyer · probe</th><th>Why</th><th>Billed</th><th>Resolve as</th></tr></thead>
+          <tbody>{rows.slice(0, 25).map((r) => (
+            <tr key={r.request_id}>
+              <td className="mono">{r.request_id}</td>
+              <td>{[r.provider_ttft, r.buyer_ttft, r.probe_ttft].map((v) => (v == null ? "missing" : `${v} ms`)).join(" · ")}</td>
+              <td>{r.reason}</td>
+              <td><b>{r.billed_lane}</b></td>
+              <td>{r.decision === "resolved" ? <span className="status ok">resolved</span> : lanes.map((l) => (
+                <button key={l.name} className="ghost" onClick={() => resolve(r.request_id, l.name)}>{l.name}</button>
+              ))}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      )}
+      {open.length > 25 && <p className="muted">Showing 25 of {open.length} open disputes.</p>}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------- promises (compliance view)
+
+const STATUS_CLASS: Record<string, string> = { Kept: "ok", Applied: "ok", Broken: "bad", Disputed: "warn" };
+
+export function Promises({ state, go }: { state: any; go: (p: string) => void }) {
+  const [data, setData] = useState<any>(null);
+  useEffect(() => { api("/api/promises").then(setData).catch(() => setData(null)); }, [state]);
+  return (
+    <>
+      <section>
+        <h2>Promises in this contract</h2>
+        <p className="hint">
+          Every promise AI read from the contract, the fixed check that tests it, and what happens when it is broken.
+          Each quote was checked against the contract text; the statuses come from verified traffic, decided by code.
+        </p>
+        {!data || data.promises.length === 0 ? (
+          <div className="row"><span className="muted-inline">No contract locked yet.</span><button className="ghost" onClick={() => go("setup")}>Go to Setup</button></div>
+        ) : (
+          <>
+            <table>
+              <thead><tr><th>Promise</th><th>Check</th><th>If broken</th><th>Kept</th><th>Broken</th><th>Disputed</th><th>Status</th></tr></thead>
+              <tbody>{data.promises.map((p: any) => (
+                <tr key={p.id}>
+                  <td><b>{p.promise}</b><div className="quote">“{p.quote}”</div></td>
+                  <td className="mono">{p.check}</td>
+                  <td>{p.consequence}</td>
+                  <td>{nf(p.kept)}</td><td>{nf(p.broken)}</td><td>{nf(p.disputed)}</td>
+                  <td><span className={`status ${STATUS_CLASS[p.status] ?? ""}`}>{p.status}</span></td>
+                </tr>
+              ))}</tbody>
+            </table>
+            <p className="muted">
+              {nf(data.requests)} verified requests · terms hash <span className="mono">{String(data.terms_hash).slice(0, 12)}…</span>
+              {data.open_disputes > 0 && <> · {nf(data.open_disputes)} open disputes (<a href="#/activity">review them</a>)</>}
+              {data.resolved > 0 && <> · {nf(data.resolved)} resolved by a person</>}
+            </p>
+          </>
+        )}
+      </section>
+      <section className="plain">
+        <h2>Speed and usable answers are the first promises</h2>
+        <p className="hint">
+          The same engine checks any promise an AI app can measure: AI reads the promise and quotes it, fixed code checks it
+          against evidence from several sources, and the buyer pays only for the promises that were kept.
+          Next on the roadmap: token counts that match, AI disclosure, personal-data scans, and SDKs for TypeScript and Python
+          (see COMPLIANCE_PLAN.md).
+        </p>
       </section>
     </>
   );

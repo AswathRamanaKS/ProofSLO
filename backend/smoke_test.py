@@ -100,7 +100,7 @@ def b1():
     rules, problems = extract_rules(CONTRACT)
     check(not problems, "problems: " + "; ".join(problems))
     STATE["rules"] = rules.model_dump()
-    lanes = ", ".join(f"{l.name}≤{l.max_ttft_ms or '∞'}ms ${l.price_per_1k_usd}/1k" for l in rules.lanes)
+    lanes = ", ".join(f"{l.name}≤{l.max_ttft_ms or '∞'}ms {rules.currency.upper()} {l.price_per_1k}/1k" for l in rules.lanes)
     return f"by {rules.extracted_by}: {lanes}; purchased {rules.purchased_lane}"
 
 
@@ -108,9 +108,10 @@ def b1():
 def b2():
     r = STATE["rules"]
     limits = [l["max_ttft_ms"] for l in r["lanes"]]
-    prices = [l["price_per_1k_usd"] for l in r["lanes"]]
+    prices = [l["price_per_1k"] for l in r["lanes"]]
     check(limits == [1000, 3000, None], f"limits {limits}")
-    check(prices == [50.0, 30.0, 10.0], f"prices {prices}")
+    check(prices == [4000.0, 2400.0, 800.0], f"prices {prices}")
+    check(r.get("currency") == "inr", f"currency {r.get('currency')}")
     check(r["purchased_lane"] == "fast", f"purchased {r['purchased_lane']}")
     check(r["reference_prompt_tokens"] == 2000, f"reference {r['reference_prompt_tokens']}")
     check(any(w["day"] == "sunday" for w in r["maintenance_windows"]), "maintenance window missing")
@@ -190,7 +191,7 @@ def d2():
     buyer = service.subscribe_direct("smoke-test@example.com")
     check(buyer["status"] == "active", f"buyer status {buyer['status']}")
     event = {"id": f"evt_smoke_{int(time.time())}", "type": "invoice.paid",
-             "data": {"object": {"id": "in_smoke", "customer": buyer["stripe_customer_id"], "total": 0, "currency": "usd"}}}
+             "data": {"object": {"id": "in_smoke", "customer": buyer["stripe_customer_id"], "total": 0, "currency": "inr"}}}
     service.handle_stripe_event(event)
     check(service.handle_stripe_event(event) == "duplicate", "webhook event processed twice")
     return f"customer {buyer['stripe_customer_id']}, subscription {buyer['stripe_subscription_id']}"
@@ -302,12 +303,16 @@ def g3():
 def g4():
     inv = service.finalize()
     STATE["invoice"] = inv
-    check(inv["status"] == "paid", f"invoice status {inv['status']}")
     check(inv["total_cents"] and inv["total_cents"] > 0, f"total {inv['total_cents']}")
-    return f"{inv['id']} paid {inv['amount_paid_cents']} cents; {inv.get('hosted_invoice_url') or ''}"
+    if inv["status"] == "paid":
+        return f"{inv['id']} paid {inv['amount_paid_cents']} paise"
+    # Indian account, no saved card: finalized and waiting for the buyer on Stripe's hosted page.
+    check(inv["status"] == "open" and inv.get("requires_action") and inv.get("hosted_invoice_url"),
+          f"invoice status {inv['status']}")
+    return f"{inv['id']} finalized, {inv['amount_due_cents']} paise awaiting the buyer's approval on {inv['hosted_invoice_url'][:45]}…"
 
 
-@step("G5 Late correction issues a credit note on the paid invoice")
+@step("G5 Late correction issues a credit note on the final invoice")
 def g5():
     out = service.late_correction()
     check(out.get("credit_note", {}).get("id", "").startswith("cn_"), f"{out}")

@@ -38,6 +38,7 @@ class Rules(BaseModel):
     exclude_rate_limited: bool = True
     exclude_buyer_network: bool = True
     exclude_failed_output: bool = False
+    exclude_invalid_json: bool = False
     quotes: dict[str, str] = {}
     extracted_by: str = ""
 
@@ -55,9 +56,11 @@ Return ONLY a JSON object with exactly these keys:
                             "quote": exact sentence} ],
   "exclude_rate_limited": boolean, "exclude_buyer_network": boolean,
   "exclude_failed_output": boolean (true only if the contract says empty or cut-off responses are not billed),
+  "exclude_invalid_json": boolean (true only if the contract says responses that are not valid JSON are not billed),
   "quotes": {"reference_prompt_tokens": exact sentence, "purchased_lane": exact sentence,
              "exclude_rate_limited": exact sentence, "exclude_buyer_network": exact sentence,
-             "exclude_failed_output": exact sentence (only when that flag is true)}
+             "exclude_failed_output": exact sentence (only when that flag is true),
+             "exclude_invalid_json": exact sentence (only when that flag is true)}
 }
 Order lanes from fastest to slowest. Every "quote" must be copied word for word from the
 contract. If the contract does not state something, leave it out rather than guess.
@@ -119,6 +122,8 @@ def check_quotes(rules: Rules, contract_text: str) -> list[str]:
         check(key, rules.quotes.get(key, ""))
     if rules.exclude_failed_output:
         check("exclude_failed_output", rules.quotes.get("exclude_failed_output", ""))
+    if rules.exclude_invalid_json:
+        check("exclude_invalid_json", rules.quotes.get("exclude_invalid_json", ""))
     if rules.purchased_lane not in [l.name for l in rules.lanes]:
         problems.append(f"purchased lane '{rules.purchased_lane}' is not one of the lanes")
     return problems
@@ -170,12 +175,14 @@ def fallback_parse(contract_text: str) -> Rules:
         exclude_rate_limited=bool(find(r"rate limit")),
         exclude_buyer_network=bool(find(r"Customer's own network")),
         exclude_failed_output=bool(find(r"empty or cut-off")),
+        exclude_invalid_json=bool(find(r"not valid JSON")),
         quotes={
             "reference_prompt_tokens": strip_num(ref_quote),
             "purchased_lane": strip_num(purchased_quote),
             "exclude_rate_limited": strip_num(find(r"rate limit")),
             "exclude_buyer_network": strip_num(find(r"Customer's own network")),
             "exclude_failed_output": strip_num(find(r"empty or cut-off")),
+            "exclude_invalid_json": strip_num(find(r"not valid JSON")),
         },
         extracted_by="fallback parser (no LLM key set)",
     )

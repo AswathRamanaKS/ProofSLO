@@ -21,7 +21,13 @@ def current_terms():
     row = db.one("SELECT * FROM terms ORDER BY id DESC LIMIT 1")
     if not row:
         return None
-    return {"id": row["id"], "rules": json.loads(row["rules_json"]),
+    rules = json.loads(row["rules_json"])
+    # Terms locked by an earlier version priced lanes as price_per_1k_usd; read them in today's shape.
+    for lane in rules.get("lanes", []):
+        if "price_per_1k" not in lane and "price_per_1k_usd" in lane:
+            lane["price_per_1k"] = lane["price_per_1k_usd"]
+            rules.setdefault("currency", "usd")
+    return {"id": row["id"], "rules": rules,
             "baseline": json.loads(row["baseline_json"]), "terms_hash": row["terms_hash"],
             "locked_at": row["locked_at"], "contract_text": row["contract_text"]}
 
@@ -287,3 +293,124 @@ def late_correction():
                "VALUES (?,?,?,?,?,?)", (target["request_id"], invoice["id"], note["id"], diff, reason, now_iso()))
     return {"request_id": target["request_id"], "from_lane": target["billed_lane"], "to_lane": billed,
             "amount_cents": diff, "credit_note": note, "reason": reason}
+
+
+# ------------------------------------------------------------------ disputes: a person decides
+
+
+def disputes():
+    """Requests the rules could not decide (sources disagree or one is missing), plus resolved ones."""
+    return db.rows("SELECT request_id, batch_id, model, provider_ttft, buyer_ttft, probe_ttft, requested_lane, "
+                   "billed_lane, decision, reason, settlement_id, invoice_id FROM decisions "
+                   "WHERE decision IN ('disputed', 'resolved') ORDER BY decision, request_id LIMIT 200")
+
+
+def resolve_dispute(request_id: str, lane: str):
+    """A person reviews a disputed request and picks the lane to bill. Money only moves down:
+    before settlement the row is simply re-billed; after the invoice, a credit note settles it."""
+    row = db.one("SELECT * FROM decisions WHERE request_id=?", (request_id,))
+    if not row or row["decision"] != "disputed":
+        raise ValueError("That request is not an open dispute.")
+    cat = catalog()
+    if lane not in cat:
+        raise ValueError(f"Unknown lane '{lane}'.")
+    diff = cat[row["billed_lane"]]["cents"] - cat[lane]["cents"]
+    if diff < 0:
+        raise ValueError("A dispute can only lower the price, never raise it.")
+    reason = f"Resolved by a person: billed as {lane} (was {row['billed_lane']})"
+    note = None
+    invoice = db.get_setting("last_invoice")
+    if diff > 0 and row["settlement_id"] and not row["invoice_id"]:
+        raise ValueError("This request's usage is already on the open Stripe period. Charge the invoice first; "
+                         "the resolution then becomes a credit note.")
+    if diff > 0 and row["invoice_id"] and invoice and row["invoice_id"] == invoice["id"]:
+        note = stripe_client.credit_note(invoice["id"], diff, f"Dispute resolved for {request_id}: "
+                                         f"{row['billed_lane']} → {lane}")
+        db.execute("INSERT INTO corrections (request_id, invoice_id, credit_note_id, amount_cents, reason, created_at) "
+                   "VALUES (?,?,?,?,?,?)", (request_id, invoice["id"], note["id"], diff, reason, now_iso()))
+    elif diff > 0 and row["invoice_id"]:
+        raise ValueError("That request is on an older invoice; resolve it in Stripe directly.")
+    db.execute("UPDATE decisions SET billed_lane=?, decision='resolved', reason=? WHERE request_id=?",
+               (lane, reason, request_id))
+    return {"request_id": request_id, "billed_lane": lane, "amount_cents": diff, "credit_note": note}
+
+
+# ------------------------------------------------------------------ failure test (the Stripe guide asks for one)
+
+
+def simulate_declined_card():
+    """Try Stripe's always-declined test card on the buyer. Stripe refuses it for real; the app records
+    the failure and keeps the buyer's working card, so the demo carries on."""
+    buyer = _require_active_buyer()
+    outcome = stripe_client.try_declined_card(buyer["stripe_customer_id"])
+    db.execute("INSERT INTO stripe_events (id, type, received_at, summary) VALUES (?,?,?,?)",
+               ("decline_" + uuid.uuid4().hex[:10], "payment_failed (test card)", now_iso(), outcome))
+    return {"message": outcome}
+
+
+# ------------------------------------------------------------------ promises (compliance view)
+
+
+def promises():
+    """Each promise in the locked contract, the fixed check that tests it, what happens when it is
+    broken, and its status from the decisions so far. Code decides every status; nothing here is AI."""
+    terms = current_terms()
+    if not terms:
+        return {"promises": [], "requests": 0}
+    r = terms["rules"]
+    counts = {row["decision"]: row["n"] for row in db.rows("SELECT decision, COUNT(*) AS n FROM decisions GROUP BY decision")}
+    total = sum(counts.values())
+
+    def status(kept, broken, disputed):
+        if kept + broken + disputed == 0:
+            return "Not tested yet"
+        if broken:
+            return "Broken"
+        return "Disputed" if disputed else "Kept"
+
+    purchased = next((l for l in r["lanes"] if l["name"] == r["purchased_lane"]), r["lanes"][0])
+    limit = "best effort" if purchased.get("max_ttft_ms") is None else f"{purchased['max_ttft_ms']} ms"
+    speed = {"kept": counts.get("on_time", 0) + counts.get("buyer_network", 0),
+             "broken": counts.get("provider_slow", 0), "disputed": counts.get("disputed", 0)}
+    out = [{
+        "id": "speed", "promise": f"{purchased['name'].title()} lane: first token within {limit}",
+        "quote": purchased["quote"], "check": "latency.first_token@v1",
+        "consequence": "Reprice to the lane actually delivered", **speed,
+        "status": status(**speed),
+    }]
+    answer_checks, answer_quotes = [], []
+    if r.get("exclude_failed_output"):
+        answer_checks.append("output.not_empty_not_cut@v1")
+        answer_quotes.append(r.get("quotes", {}).get("exclude_failed_output", ""))
+    if r.get("exclude_invalid_json"):
+        answer_checks.append("output.valid_json@v1")
+        answer_quotes.append(r.get("quotes", {}).get("exclude_invalid_json", ""))
+    if answer_checks:
+        broken = counts.get("failed_check", 0)
+        kept = total - broken - counts.get("excluded", 0)
+        ans = {"kept": max(kept, 0), "broken": broken, "disputed": 0}
+        out.append({
+            "id": "usable-answer", "promise": "Usable answer" + (" (valid JSON when asked)" if r.get("exclude_invalid_json") else ""),
+            "quote": " / ".join(q for q in answer_quotes if q), "check": ", ".join(answer_checks),
+            "consequence": "Not billed", **ans, "status": status(**ans),
+        })
+    exclusions = [
+        ("maintenance", f"Maintenance window: {w['day']} {w['start_utc']}-{w['end_utc']} UTC", w["quote"])
+        for w in r.get("maintenance_windows", [])
+    ]
+    if r.get("exclude_rate_limited"):
+        exclusions.append(("rate-limit", "Customer's rate limit is not the provider's fault", r.get("quotes", {}).get("exclude_rate_limited", "")))
+    if r.get("exclude_buyer_network"):
+        exclusions.append(("buyer-network", "Customer's own network is not the provider's fault", r.get("quotes", {}).get("exclude_buyer_network", "")))
+    by_reason = {"maintenance": "%maintenance%", "rate-limit": "%rate limit%"}
+    for key, text, quote in exclusions:
+        if key == "buyer-network":
+            applied = counts.get("buyer_network", 0)
+        else:
+            applied = db.rows("SELECT COUNT(*) AS n FROM decisions WHERE decision = 'excluded' AND reason LIKE ?",
+                              (by_reason[key],))[0]["n"]
+        out.append({"id": key, "promise": text, "quote": quote, "check": "exclusion@v1",
+                    "consequence": "Billed in the purchased lane; does not count against the provider",
+                    "kept": applied, "broken": 0, "disputed": 0, "status": "Applied" if applied else "Not used yet"})
+    return {"promises": out, "requests": total, "terms_hash": terms["terms_hash"],
+            "resolved": counts.get("resolved", 0), "open_disputes": counts.get("disputed", 0)}

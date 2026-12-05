@@ -43,18 +43,14 @@ cd backend && python smoke_test.py
 
 Environment: Windows, Python 3.14, newer stripe-python (Stripe objects are NOT dicts: use attribute access or `.to_dict()`, never `.get()` on a Stripe object; `stripe_billing._plain()` and `_id()` handle this). AI goes through OpenRouter: `LLM_PROVIDER=openai`, `OPENAI_BASE_URL=https://openrouter.ai/api/v1`, `LLM_MODEL=anthropic/claude-sonnet-4.5`. Every OpenAI-compatible call must pass `config.openai_limit(n)` (without a token cap OpenRouter returns 402).
 
-## Status (smoke test, 5 Dec 08:20 IST): 23 of 26 pass
+## Status (smoke test, 5 Dec ~12:30 IST): 26 of 26 pass
 
-Passing: config, AI contract extraction (incl. edited contract and invented-quote rejection), lock + Stripe product/meters/prices, subscription via API with `pm_card_visa`, all decision rules, AI batch explanation, live AI request (normal and slowed provider), settle to meters, **Stripe invoice preview equals the ProofSLO ledger**, AI invoice explanation, HTTP API, webhook signature rejection.
+Billing is in INR with Indian customers: the account in `backend/.env` (`acct_1Uj175STk9S1LDUw`, IN, individual) cannot take international payments. Checkout uses the Indian test card `4000 0035 6000 0008` + 3DS. The no-Checkout path (`POST /api/subscribe-direct`) creates an Indian customer with no card on a `send_invoice` subscription; *Charge invoice* then leaves the invoice open with a hosted payment link ("Approve payment in Stripe"), and the `invoice.paid` webhook (needs `stripe listen`) marks it paid.
 
-Failing, all for ONE reason, which is not a code bug:
-- **D1** Checkout session, **G4** finalize invoice, **G5** credit note (depends on G4).
-- Stripe error: *"As per Indian regulations, only registered Indian businesses (sole proprietorships, LLPs, companies, not individuals) can accept international payments"* (https://stripe.com/docs/india-exports).
-- The key in `backend/.env` belongs to account `acct_1Uj175STk9S1LDUw` (country IN), which Stripe treats as an individual. The billing-cycle reset did create the invoice; Stripe refused at `finalize_invoice`.
+Built on 5 Dec (on main): contract presets (chat / voice / document extraction), valid-JSON check (`exclude_invalid_json`), human approval before lock, disputes list with resolve (Activity), declined-card test (Billing), Promises page (`GET /api/promises`).
 
 Other known facts:
-- Real model TTFT via OpenRouter is ~1.3–1.9 s, so a normal live request bills as Standard under the sample contract's 1,000 ms Fast limit. The user may edit the contract live to 2,500 ms in the demo (step 1 "Extract" again); don't change the sample file unless asked.
-- Dashboard has a fallback button "Subscribe with test card (no Checkout)" (`POST /api/subscribe-direct`).
+- Real model TTFT via OpenRouter varies (~0.5–3 s); `LIVE_MODEL` picks a faster model for the live request.
 
 ## Rules
 
