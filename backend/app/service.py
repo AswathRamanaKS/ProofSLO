@@ -57,7 +57,40 @@ def start_checkout(email: str):
         raise ValueError("Lock the contract terms first.")
     buyer_id = db.execute("INSERT INTO buyers (email, requested_lane, status) VALUES (?,?,?)",
                           (email, terms["rules"]["purchased_lane"], "checkout_started"))
-    return stripe_client.create_checkout(buyer_id, email)
+    try:
+        return stripe_client.create_checkout(buyer_id, email)
+    except Exception:
+        # Stripe refused to open Checkout: don't leave the buyer looking "started".
+        db.execute("UPDATE buyers SET status='checkout_refused' WHERE id=?", (buyer_id,))
+        raise
+
+
+def _close_previous_subscription_usage():
+    """A new subscription starts a new open period. Usage already metered to an earlier
+    subscription but never invoiced is not on the new invoice, so take it out of the ledger."""
+    db.execute("UPDATE decisions SET invoice_id='previous_subscription' "
+               "WHERE settlement_id IS NOT NULL AND invoice_id IS NULL")
+
+
+def subscribe_direct(email: str):
+    """Subscribe the buyer with Stripe's test card through the API, without Checkout."""
+    terms = current_terms()
+    if not terms:
+        raise ValueError("Lock the contract terms first.")
+    buyer = current_buyer()
+    if not buyer or buyer["status"] == "active":
+        buyer_id = db.execute("INSERT INTO buyers (email, requested_lane, status) VALUES (?,?,?)",
+                              (email, terms["rules"]["purchased_lane"], "checkout_started"))
+    else:
+        buyer_id = buyer["id"]
+    customer_id, sub_id = stripe_client.subscribe_direct(buyer_id, email)
+    _close_previous_subscription_usage()
+    db.execute("UPDATE buyers SET stripe_customer_id=?, stripe_subscription_id=?, status='active' WHERE id=?",
+               (customer_id, sub_id, buyer_id))
+    db.execute("INSERT INTO stripe_events (id, type, received_at, summary) VALUES (?,?,?,?)",
+               ("direct_" + sub_id, "subscription.created (API)", now_iso(),
+                f"Buyer subscribed with test card via API, no Checkout (customer {customer_id})"))
+    return current_buyer()
 
 
 def handle_stripe_event(event: dict):
@@ -70,6 +103,7 @@ def handle_stripe_event(event: dict):
 
     if etype == "checkout.session.completed":
         buyer_id = int(obj.get("client_reference_id") or 0)
+        _close_previous_subscription_usage()
         db.execute("UPDATE buyers SET stripe_customer_id=?, stripe_subscription_id=?, status='active' WHERE id=?",
                    (obj.get("customer"), obj.get("subscription"), buyer_id))
         summary = f"Buyer subscribed (customer {obj.get('customer')})"

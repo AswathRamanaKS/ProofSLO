@@ -48,9 +48,9 @@ def _template(stats):
 
 def _llm(prompt, max_tokens=400):
     if config.LLM_PROVIDER == "openai":
-        from openai import OpenAI
-        resp = OpenAI(api_key=config.OPENAI_API_KEY).chat.completions.create(
-            model=config.LLM_MODEL or "gpt-5-mini", messages=[{"role": "user", "content": prompt}])
+        resp = config.openai_client().chat.completions.create(
+            model=config.LLM_MODEL or "gpt-5-mini", messages=[{"role": "user", "content": prompt}],
+            **config.openai_limit(max_tokens))
         return resp.choices[0].message.content.strip()
     import anthropic
     resp = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY).messages.create(

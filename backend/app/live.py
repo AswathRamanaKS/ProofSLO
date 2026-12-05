@@ -40,14 +40,14 @@ def stream_tokens(prompt, max_tokens=300):
 
     if config.LLM_PROVIDER == "openai":
         from openai import OpenAI
-        client = OpenAI(api_key=config.OPENAI_API_KEY, max_retries=0)
+        client = OpenAI(api_key=config.OPENAI_API_KEY, base_url=config.OPENAI_BASE_URL or None, max_retries=0)
         # The gateway (OpenRouter) sometimes rejects a call when two arrive together; retry before any
         # token has been sent, so the first-token time still measures the model, not our retries.
         for attempt in range(3):
             try:
                 stream = client.chat.completions.create(
-                    model=model_name(), stream=True, max_tokens=max_tokens,
-                    messages=[{"role": "user", "content": prompt}])
+                    model=model_name(), stream=True, messages=[{"role": "user", "content": prompt}],
+                    **config.openai_limit(max_tokens))
                 for chunk in stream:
                     if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
                         yield chunk.choices[0].delta.content
@@ -72,7 +72,7 @@ def _probe(request_id, delay_ms):
     started = now_ms()
     try:
         time.sleep(delay_ms / 1000)
-        for _ in stream_tokens(PROBE_PROMPT, max_tokens=5):
+        for _ in stream_tokens(PROBE_PROMPT, max_tokens=16):
             ttft = now_ms() - started
             break
         else:
@@ -102,7 +102,8 @@ def provider_stream(request_id, prompt, provider_delay_ms=0, break_output=False)
                 break  # demo switch: the answer is cut off part-way
     except Exception as exc:
         failed = True
-        yield f"\n[model error: {exc.__class__.__name__}]"
+        status = getattr(exc, "status_code", "")
+        yield f"\n[model error: {exc.__class__.__name__} {status}: {str(exc)[:300]}]"
     finally:
         db.execute(
             "INSERT INTO provider_records (request_id, attempt, received_ms, first_token_ms, model, prompt_tokens, "

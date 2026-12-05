@@ -85,6 +85,21 @@ class SandboxStripe:
         )
         return session.url
 
+    def subscribe_direct(self, buyer_id, email):
+        """Fallback when Checkout is unavailable (e.g. an Indian account not yet registered for
+        international payments): create the customer, attach Stripe's test Visa, subscribe."""
+        customer = stripe.Customer.create(
+            email=email or None, name="Atlas Health Analytics (demo buyer)",
+            address={"line1": "1 Market St", "city": "San Francisco", "state": "CA",
+                     "postal_code": "94105", "country": "US"},
+            metadata={"buyer_id": str(buyer_id)},
+        )
+        pm = stripe.PaymentMethod.attach("pm_card_visa", customer=customer.id)
+        stripe.Customer.modify(customer.id, invoice_settings={"default_payment_method": pm.id})
+        sub = stripe.Subscription.create(customer=customer.id, metadata={"buyer_id": str(buyer_id)},
+                                         items=[{"price": item["price_id"]} for item in catalog().values()])
+        return customer.id, sub.id
+
     def record_usage(self, settlement_id, lane_counts, customer_id):
         for lane, count in lane_counts.items():
             if count <= 0:
@@ -140,7 +155,7 @@ class SandboxStripe:
         return _with_action(invoice)
 
     def credit_note(self, invoice_id, amount_cents, description):
-        invoice = stripe.Invoice.retrieve(invoice_id)
+        invoice = stripe.Invoice.retrieve(_id(invoice_id))
         params = {
             "invoice": invoice_id,
             "lines": [{"type": "custom_line_item", "description": description,
@@ -171,9 +186,20 @@ def _with_action(invoice):
     return summary
 
 
+def _id(value):
+    """An id string, whether Stripe returned the id or the whole object."""
+    if value is None or isinstance(value, str):
+        return value
+    return getattr(value, "id", None) or (value.get("id") if isinstance(value, dict) else None)
+
+
+def _plain(obj):
+    """Newer stripe-python objects are not dicts; convert them once so .get() works."""
+    return obj.to_dict() if hasattr(obj, "to_dict") else obj
+
+
 def _summarise_invoice(inv):
-    if hasattr(inv, "to_dict"):  # stripe-python objects are not dicts; plain dicts keep working
-        inv = inv.to_dict()
+    inv = _plain(inv)
     price_to_lane = {v["price_id"]: k for k, v in catalog().items()}
     lines = []
     for line in inv["lines"]["data"]:
@@ -227,6 +253,9 @@ class MockStripe:
                                     "customer": "cus_mock_" + uuid.uuid4().hex[:8],
                                     "subscription": "sub_mock_" + uuid.uuid4().hex[:8]}}}
 
+    def subscribe_direct(self, buyer_id, email):
+        return "cus_mock_" + uuid.uuid4().hex[:8], "sub_mock_" + uuid.uuid4().hex[:8]
+
     def record_usage(self, settlement_id, lane_counts, customer_id):
         s = self._state()
         for lane, count in lane_counts.items():
@@ -259,6 +288,7 @@ class MockStripe:
         s["usage"] = {}
         s["invoices"].append(inv)
         self._save(s)
+        inv["new_subscription_id"] = None
         return inv
 
     def credit_note(self, invoice_id, amount_cents, description):
